@@ -624,6 +624,49 @@ values. `tests/test_cva_block.py` scores the tracker against it:
 python -m pytest tests -q
 ```
 
+## Neural network fit (experimental)
+
+`cva_nn.py` fits one model to a whole record instead of one model per window:
+
+    y(t+1) = A x(t) + net(x(t)),   x = [past responses, past and present inputs]
+
+`A` is the least squares linear model and `net` is a small network (three tanh
+layers of 128) trained on what the linear model leaves. Training minimises the
+one-step error. It needs PyTorch (`pip install torch`); nothing else in the
+package does.
+
+Local modes come from the fitted model afterwards. The slopes of the model
+with respect to the past responses, taken at a point on the record, form a
+local linear model, and its eigenvalues and eigenvectors give frequency,
+damping and shape there. `local_modes(..., average=n)` averages the slopes
+over `n` samples first, which is what makes the result comparable with a sweep
+window; at a single instant the slopes are too noisy to track.
+
+    python run_r6dof_nn.py            # all r6dof records, writes results/nn/
+
+The script fits on the first 40 s, tests free-run prediction on the last 20 s
+against the single linear model, and compares the network's local modes with
+the sweep's, window by window.
+
+What it showed on the six-mass records:
+
+- Linear records: exact agreement with the linear model and the sweep.
+- 10% tension loss, dead zone, cubic, 80% tension loss: free-run error over
+  10 ms falls by a factor of 1.5 to 8 against the single linear model.
+- cubic s and cubic ss 5x: the one-step error is lower but the free run is
+  worse than the linear model. One-step training does not guarantee a stable
+  model.
+- Local modes with averaged slopes are as steady as the sweep's or steadier
+  on most modes, and found in more windows. The network understates the
+  level dependence of some modes (cubic 265 Hz: +0.20% per doubling of level
+  against the sweep's +0.78%), and loses the two lowest dead zone modes in
+  about 40% of windows.
+
+Load order: PyTorch and scikit-learn each bring an OpenMP library, and the
+process aborts in scikit-learn's clustering if PyTorch was loaded first.
+`cva_nn` loads scikit-learn first; do the same in any script that imports
+`torch` directly.
+
 ## Plotting
 
 Every plot method builds a figure, optionally saves it, and **returns the

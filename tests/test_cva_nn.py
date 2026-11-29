@@ -1,0 +1,87 @@
+"""The network fit: it must equal the linear model on a linear system, give
+that system's poles when linearised, and beat the linear model where the
+system is not linear."""
+import numpy as np
+import pytest
+
+# scikit-learn before PyTorch: each brings its own OpenMP library, and the
+# process aborts in scikit-learn's clustering if PyTorch's was loaded first
+import sklearn.cluster  # noqa: F401,E402
+torch = pytest.importorskip('torch')
+
+from cva_nn import NarxModel, regressors, track   # noqa: E402
+
+FS = 1000.0
+
+
+def _simulate(n, cubic=0.0, seed=0):
+    """Two masses in a chain, base force on the first, accelerations out.
+    cubic adds a hardening spring between the masses."""
+    rng = np.random.default_rng(seed)
+    k1, k2, c = (2 * np.pi * 60) ** 2, (2 * np.pi * 90) ** 2, 8.0
+    dt, sub = 1 / FS, 20
+    x, v = np.zeros(2), np.zeros(2)
+    u = rng.standard_normal(n) * 2e4
+    y = np.empty((n, 2))
+
+    def acc(x, v, f):
+        d = x[1] - x[0]
+        fs_ = k2 * d + cubic * d ** 3
+        return np.array([f - k1 * x[0] - c * v[0] + fs_ + c * (v[1] - v[0]),
+                         -fs_ - c * (v[1] - v[0])])
+    for i in range(n):
+        for _ in range(sub):
+            a = acc(x, v, u[i])
+            v = v + a * dt / sub
+            x = x + v * dt / sub
+        y[i] = acc(x, v, u[i])
+    return u, y
+
+
+def test_regressors_layout():
+    u = np.arange(10.0)
+    y = np.column_stack([np.arange(10.0) * 10, np.arange(10.0) * 100])
+    X, Y, tgt = regressors(u, y, 2)
+    assert X.shape == (8, 2 * 2 + 3) and tgt[0] == 2
+    # first row predicts sample 2 from y(1), y(0), u(2), u(1), u(0)
+    assert list(X[0]) == [10, 100, 0, 0, 2, 1, 0]
+    assert list(Y[0]) == [20, 200]
+
+
+def test_linear_system_gives_its_poles_and_the_network_adds_nothing():
+    u, y = _simulate(12000)
+    lin = NarxModel.fit(u[:8000], y[:8000], FS, lags=3, hidden=0)
+    net = NarxModel.fit(u[:8000], y[:8000], FS, lags=3, hidden=32,
+                        layers=2, epochs=8)
+    ut, yt = u[8000:], y[8000:]
+    assert lin.one_step_error(ut, yt).max() < 1e-3
+    el, _ = lin.free_run_error(ut, yt, [200])
+    en, _ = net.free_run_error(ut, yt, [200])
+    assert el[0] < 0.05 and en[0] < 2 * el[0] + 0.01
+    at = np.arange(100, 3900, 400)
+    ml = lin.local_modes(ut, yt, at[:1])[0]
+    lightly = ml['freq'][ml['zeta'] < 0.1]
+    assert len(lightly) >= 2
+    F, Z, S = track(net.local_modes(ut, yt, at), lightly[:2])
+    assert np.isfinite(F).all()
+    assert np.nanstd(F, axis=0).max() < 0.5       # same poles everywhere
+    assert np.allclose(np.nanmedian(F, axis=0), lightly[:2], rtol=5e-3)
+    assert np.allclose(np.linalg.norm(S, axis=2), 1.0)
+    # averaging the slopes changes nothing for a linear system
+    Fa, _, _ = track(net.local_modes(ut, yt, at, average=200), lightly[:2])
+    assert np.allclose(np.nanmedian(Fa, axis=0), lightly[:2], rtol=5e-3)
+
+
+def test_network_beats_the_linear_model_on_a_cubic_spring():
+    u, y = _simulate(16000, cubic=3e7, seed=1)
+    lin = NarxModel.fit(u[:12000], y[:12000], FS, lags=3, hidden=0)
+    net = NarxModel.fit(u[:12000], y[:12000], FS, lags=3, hidden=48,
+                        layers=2, epochs=40)
+    ut, yt = u[12000:], y[12000:]
+    assert net.one_step_error(ut, yt).mean() < 0.8 * \
+        lin.one_step_error(ut, yt).mean()
+    # the linearised network moves from point to point; the linear model
+    # does not
+    at = np.arange(50, 3900, 50)
+    assert np.ptp(net.local_slopes(ut, yt, at), axis=0).max() > 1e-3
+    assert np.ptp(lin.local_slopes(ut, yt, at), axis=0).max() < 1e-12
