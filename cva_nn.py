@@ -88,16 +88,17 @@ class NarxModel:
     @classmethod
     def fit(cls, u, y, fs: float, lags: int = 8, hidden: int = 128,
             layers: int = 3, epochs: int = 120, lr: float = 2e-3,
-            batch: int = 1024, seed: int = 0, verbose: bool = False):
+            batch: int = 1024, seed: int = 0, verbose: bool = False,
+            steps: int = 1, tune_epochs: int = 30):
         """
         u, y    : training input (N,) or (N, n_in) and responses (N, n_out).
         lags    : response samples the model sees. The local linear model
                   then has lags * n_out eigenvalues.
         hidden  : width of the network; 0 gives the single linear model.
 
-        Training is on one-step prediction only. (Adding a penalty on
-        running several steps ahead was tried and made the long runs
-        worse, so it is not offered.)
+        steps   : 1 trains on one-step prediction only. More than 1 follows
+                  that with `tune`, which minimises the error over that many
+                  steps run on the model's own predictions.
         """
         X, Y, _ = regressors(u, y, lags)
         y = np.asarray(y, float)
@@ -167,7 +168,127 @@ class NarxModel:
                       f'(1 = the linear model)')
         net.load_state_dict(best_state)
         net.eval()
+        if steps > 1:
+            m.tune(u, y, steps, epochs=tune_epochs, batch=batch, seed=seed,
+                   verbose=verbose)
         return m
+
+    def tune(self, u, y, steps: int, epochs: int = 30, lr: float = 3e-4,
+             batch: int = 1024, seed: int = 0, clip: float = 1.0,
+             cap: float = 0.0, retry: float = 30.0,
+             verbose: bool = False):
+        """Continue training the network to minimise the error over `steps`
+        samples run on the model's own predictions, each run started from
+        the measured record. The linear part is left as fitted.
+
+        Keep `steps` small (2 to 10). The error is each channel's error as
+        a share of its rms response, averaged over the steps of the run.
+        Over long runs a system that is chaotic
+        cannot be followed sample for sample by any model, and the
+        gradients grow with the length of the run.
+
+        cap, if set, limits how much one sample of one run can count, in
+        rms responses (it did not help on the records tried). If no epoch
+        improves on the starting network the tuning is repeated once with
+        the step size divided by `retry`.
+
+        The network kept is the one with the lowest error over `steps` on
+        the last tenth of the record, the starting network included, so
+        the result is never worse than the start by that measure.
+        Returns that error before and after."""
+        if self.net is None:
+            raise ValueError('the single linear model has nothing to tune')
+        torch = _torch()
+        L, net = self.lags, self.net
+        y = np.asarray(y, float)
+        yt = torch.from_numpy(y)
+        ut = torch.from_numpy(np.asarray(u, float).reshape(len(y), -1))
+        # error as a share of each channel's response, the measure the free
+        # run is judged by. (Scaling by the one-step remainder instead put
+        # nearly all the weight on the channels the linear part fits best.)
+        scale = torch.from_numpy(self.y_std)
+        tgt = np.arange(L, len(y) - steps + 1)
+        n_val = max(1, len(tgt) // 10)
+        val = torch.from_numpy(tgt[-n_val:])
+        idx_all = tgt[:-n_val - steps].copy()
+
+        def run_loss(t0, k):
+            hist = [yt[t0 - 1 - i] for i in range(L)]
+            tot = 0.0
+            for s in range(k):
+                x = torch.cat(hist + [ut[t0 + s - i] for i in range(L + 1)],
+                              dim=1)
+                pred = self._forward_t(x)
+                e2 = ((pred - yt[t0 + s]) / scale) ** 2
+                if cap:
+                    e2 = torch.clamp(e2, max=cap * cap)
+                tot = tot + e2.mean()
+                hist = [pred] + hist[:-1]
+            return tot / k
+
+        def validate():
+            net.eval()
+            with torch.no_grad():
+                tot = sum(float(run_loss(val[i:i + 8192], steps))
+                          * len(val[i:i + 8192])
+                          for i in range(0, len(val), 8192)) / len(val)
+            return tot if np.isfinite(tot) else np.inf
+
+        start = best = validate()
+        best_state = {k: t.clone() for k, t in net.state_dict().items()}
+        # the run is lengthened in stages, each started from the best network
+        # so far and with the step size raised gradually. Going straight to
+        # the full run at the full step size can knock a model that is close
+        # to unstable into one that blows up, and it does not come back.
+        stages = [k for k in (2, 3, 5, 7) if k < steps] + [steps]
+        per = max(1, epochs // len(stages))
+        rng = np.random.default_rng(seed)
+        n_batch = int(np.ceil(len(idx_all) / batch))
+        ep = 0
+        for si, k in enumerate(stages):
+            n_ep = per if si < len(stages) - 1 else epochs - per * si
+            n_ep = max(n_ep, 1)
+            net.load_state_dict(best_state)
+            opt = torch.optim.Adam(net.parameters(), lr=lr)
+            total, done = n_ep * n_batch, 0
+            for _ in range(n_ep):
+                net.train()
+                rng.shuffle(idx_all)
+                for i in range(0, len(idx_all), batch):
+                    # warm up over the first epoch, then a cosine decay
+                    w = min(1.0, (done + 1) / n_batch)
+                    c = 0.5 * (1 + np.cos(np.pi * done / total))
+                    for g in opt.param_groups:
+                        g['lr'] = lr * w * c
+                    loss = run_loss(torch.from_numpy(
+                        np.sort(idx_all[i:i + batch])), k)
+                    opt.zero_grad()
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(net.parameters(), clip)
+                    opt.step()
+                    done += 1
+                v = validate()
+                if v < best:
+                    best = v
+                    best_state = {n: t.clone() for n, t in
+                                  net.state_dict().items()}
+                if verbose:
+                    print(f'    tune epoch {ep:3d}, runs of {k}: error over '
+                          f'{steps} steps {v:.3e} (start {start:.3e})',
+                          flush=True)
+                ep += 1
+        net.load_state_dict(best_state)
+        net.eval()
+        if best >= start and retry > 1:
+            # nothing gained: a model near instability needs far smaller
+            # steps (cubic ss at 5x level gains only at about 1e-5)
+            if verbose:
+                print(f'    no gain at step size {lr:.0e}; trying '
+                      f'{lr / retry:.0e}', flush=True)
+            return self.tune(u, y, steps, epochs=epochs, lr=lr / retry,
+                             batch=batch, seed=seed, clip=clip, cap=cap,
+                             retry=0.0, verbose=verbose)
+        return start, best
 
     # ------------------------------------------------------------------
     # prediction

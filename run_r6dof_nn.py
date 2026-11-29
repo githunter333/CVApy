@@ -36,7 +36,8 @@ from run_r6dof_sweep import F_MAX, NEIGHBORS, SKIP, slug, sweep
 OUT = Path(__file__).parent / 'results' / 'nn'
 T_SPLIT = 40.0
 LAGS = 8
-HORIZONS = [5, 25, 250, 1000]            # samples: 2 ms, 10 ms, 0.1 s, 0.4 s
+HORIZONS = [5, 10, 25, 250, 1000]        # samples: 2, 4, 10 ms, 0.1 s, 0.4 s
+STEPS = 10                               # the network is tuned over this many
 
 
 def per_doubling(lev, f):
@@ -57,7 +58,12 @@ def evaluate(label):
     lin = NarxModel.fit(u[:ntr], y[:ntr], FS, lags=LAGS, hidden=0)
     net = NarxModel.fit(u[:ntr], y[:ntr], FS, lags=LAGS)
     ut, yt = u[ntr:], y[ntr:]
-    e = dict(lin=lin, net=net)
+    # the network as trained on one step, then tuned over STEPS
+    one1 = float(net.one_step_error(ut, yt).mean())
+    free1, _ = net.free_run_error(ut, yt, HORIZONS)
+    tuned = net.tune(u[:ntr], y[:ntr], STEPS)
+    ut, yt = u[ntr:], y[ntr:]
+    e = dict(lin=lin, net=net, one1=one1, free_one=free1, tuned=tuned)
     e['one'] = (float(lin.one_step_error(ut, yt).mean()),
                 float(net.one_step_error(ut, yt).mean()))
     e['free_lin'], e['n_starts'] = lin.free_run_error(ut, yt, HORIZONS)
@@ -109,9 +115,15 @@ def table(label, e):
         f"{1000 * h / FS:>7.0f} ms" for h in HORIZONS))
     print(f"  {'single linear model':>22} {e['one'][0]:10.2e} "
           + ' '.join(f"{v:10.4f}" for v in e['free_lin']))
-    print(f"  {'network':>22} {e['one'][1]:10.2e} "
+    print(f"  {'network, one step':>22} {e['one1']:10.2e} "
+          + ' '.join(f"{v:10.4f}" for v in e['free_one']))
+    print(f"  {f'tuned over {STEPS} steps':>22} {e['one'][1]:10.2e} "
           + ' '.join(f"{v:10.4f}" for v in e['free_net']))
-    print(f"  local modes: the network's slopes averaged over "
+    a, b = e['tuned']
+    print(f"  (tuning: held-out error over {STEPS} steps "
+          f"{np.sqrt(a):.4f} -> {np.sqrt(b):.4f}"
+          + ("; no gain, the one-step network is kept)" if b >= a else ")"))
+    print(f"  local modes: the tuned network's slopes averaged over "
           f"{NEIGHBORS} samples around each sweep window, against the "
           f"sweep's fit there ('instant' = the network at one sample)")
     print(f"  {'mode Hz':>8} | {'linear':>8} | {'network':>26} | "
@@ -155,7 +167,10 @@ def plot(label, e, save_path, min_found=0.2):
     ms = [1000 * h / FS for h in HORIZONS]
     ax.loglog(ms, e['free_lin'], 'o--', color='k',
               label='single linear model')
-    ax.loglog(ms, e['free_net'], 'o-', color='tab:red', label='network')
+    ax.loglog(ms, e['free_one'], 's:', color='tab:orange',
+              label='network, trained on one step')
+    ax.loglog(ms, e['free_net'], 'o-', color='tab:red',
+              label=f'network, tuned over {STEPS} steps')
     ax.set_xlabel('time run ahead on the model\'s own predictions, ms')
     ax.set_ylabel('rms error / rms response')
     ax.set_title(f"Prediction on the last 20 s (one step ahead: linear "

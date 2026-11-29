@@ -85,3 +85,39 @@ def test_network_beats_the_linear_model_on_a_cubic_spring():
     at = np.arange(50, 3900, 50)
     assert np.ptp(net.local_slopes(ut, yt, at), axis=0).max() > 1e-3
     assert np.ptp(lin.local_slopes(ut, yt, at), axis=0).max() < 1e-12
+
+
+def test_tuning_over_several_steps_lowers_the_error_over_those_steps():
+    u, y = _simulate(16000, cubic=3e7, seed=1)
+    net = NarxModel.fit(u[:12000], y[:12000], FS, lags=3, hidden=48,
+                        layers=2, epochs=40)
+    ut, yt = u[12000:], y[12000:]
+    before, _ = net.free_run_error(ut, yt, [5], every=5)
+    start, best = net.tune(u[:12000], y[:12000], 5, epochs=10)
+    # the network kept is never worse than the start on the held-out part
+    assert best <= start
+    after, _ = net.free_run_error(ut, yt, [5], every=5)
+    print(f'held out {start:.3e} -> {best:.3e}; '
+          f'test at 5 steps {before[0]:.4f} -> {after[0]:.4f}')
+    assert best < start
+    assert after[0] < before[0]
+    # fit(steps=...) is the same thing in one call
+    both = NarxModel.fit(u[:12000], y[:12000], FS, lags=3, hidden=48,
+                         layers=2, epochs=40, steps=5, tune_epochs=10)
+    assert np.allclose(both.predict(regressors(ut, yt, 3)[0]),
+                       net.predict(regressors(ut, yt, 3)[0]))
+
+
+def test_tuning_that_gains_nothing_keeps_the_network():
+    u, y = _simulate(6000)
+    net = NarxModel.fit(u, y, FS, lags=3, hidden=16, layers=1, epochs=4)
+    X = regressors(u, y, 3)[0]
+    p0 = net.predict(X)
+    # a step size this large cannot improve on the start, nor can the retry
+    start, best = net.tune(u, y, 4, epochs=2, lr=10.0, retry=2.0)
+    assert best <= start
+    if best == start:
+        assert np.array_equal(net.predict(X), p0)
+    lin = NarxModel.fit(u, y, FS, lags=3, hidden=0)
+    with pytest.raises(ValueError):
+        lin.tune(u, y, 4)

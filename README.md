@@ -632,7 +632,8 @@ python -m pytest tests -q
 
 `A` is the least squares linear model and `net` is a small network (three tanh
 layers of 128) trained on what the linear model leaves. Training minimises the
-one-step error. It needs PyTorch (`pip install torch`); nothing else in the
+one-step error, and `tune` (or `fit(..., steps=10)`) then continues it on the
+error over a short run of the model's own predictions. It needs PyTorch (`pip install torch`); nothing else in the
 package does.
 
 Local modes come from the fitted model afterwards. The slopes of the model
@@ -648,19 +649,34 @@ The script fits on the first 40 s, tests free-run prediction on the last 20 s
 against the single linear model, and compares the network's local modes with
 the sweep's, window by window.
 
-What it showed on the six-mass records:
+Tuning over a short run. A network trained on one-step error can be accurate
+one step ahead and still drift when run on its own predictions. `tune`
+minimises the error over `steps` samples instead, each run started from the
+measured record. Keep `steps` small (10 is used here): a system that may be
+chaotic cannot be followed sample for sample over a long run by any model.
+The run is lengthened in stages (2, 3, 5, 7, then `steps`), the network kept
+is the best on held-out data including the starting one, and if nothing
+improves the tuning repeats once with a step size 30 times smaller. Tuning
+over 3 steps was unreliable in trials.
+
+What it showed on the six-mass records (free-run error is rms error over rms
+response on the last 20 s):
 
 - Linear records: exact agreement with the linear model and the sweep.
-- 10% tension loss, dead zone, cubic, 80% tension loss: free-run error over
-  10 ms falls by a factor of 1.5 to 8 against the single linear model.
-- cubic s and cubic ss 5x: the one-step error is lower but the free run is
-  worse than the linear model. One-step training does not guarantee a stable
-  model.
+- Free-run error at 10 ms, linear model -> one-step network -> tuned over 10:
+  10% tension loss 0.040 -> 0.005 -> 0.003; dead zone 0.10 -> 0.065 -> 0.037;
+  cubic 0.14 -> 0.052 -> 0.035; 80% tension loss 0.70 -> 0.20 -> 0.10;
+  cubic s 0.39 -> 1.73 -> 0.24; cubic ss 5x 0.55 -> 0.85 -> 0.47.
+- The one-step network drifts on cubic s and cubic ss 5x. Tuning cures that on
+  cubic s. On cubic ss it only brings the network level with the linear
+  model, and results there vary from run to run.
+- By 0.4 s the tuning no longer helps on cubic and dead zone.
 - Local modes with averaged slopes are as steady as the sweep's or steadier
   on most modes, and found in more windows. The network understates the
-  level dependence of some modes (cubic 265 Hz: +0.20% per doubling of level
-  against the sweep's +0.78%), and loses the two lowest dead zone modes in
-  about 40% of windows.
+  level dependence of some modes (cubic 265 Hz: +0.22% per doubling of level
+  against the sweep's +0.78%), and finds the two lowest dead zone modes in
+  about 75% of windows against the sweep's 90% and more. Tuning changed
+  prediction far more than it changed the modes.
 
 Load order: PyTorch and scikit-learn each bring an OpenMP library, and the
 process aborts in scikit-learn's clustering if PyTorch was loaded first.
