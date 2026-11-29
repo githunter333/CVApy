@@ -57,7 +57,8 @@ from matplotlib.widgets import SpanSelector
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
@@ -392,6 +393,158 @@ class FigureTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit()
+
+
+# =============================================================================
+# Spectra file dialog
+# =============================================================================
+
+class SpectraDialog(QDialog):
+    """Choose a file of stored spectra and say which variable is what.
+
+    The coherent / non-coherent / out-of-band split can be formed from
+    frequency responses, cross-spectra and coherence when the time
+    histories were not kept (cva_spectra.analyze_spectra). The dialog
+    guesses the roles from names and shapes; the user corrects them."""
+
+    NONE = '(none)'
+
+    def __init__(self, parent=None, start_dir=''):
+        super().__init__(parent)
+        import cva_spectra_file as sf
+        self.sf = sf
+        self.setWindowTitle('Analyse a spectra file')
+        self.setMinimumWidth(640)
+        self.arrays, self.texts = {}, {}
+        self._start = start_dir or str(Path.home())
+
+        lay = QVBoxLayout(self)
+        intro = QLabel(
+            'For a test where only spectra were kept. Needs the response '
+            'spectral density and a way to the coherence: the coherence '
+            'itself, or frequency responses with the input cross-spectral '
+            'matrix. Frequency responses alone are not enough.')
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        row = QHBoxLayout()
+        self.path = QLineEdit()
+        self.path.setPlaceholderText('a MATLAB .mat or NumPy .npz file …')
+        self.path.editingFinished.connect(self._load)
+        browse = QPushButton('Browse …')
+        browse.clicked.connect(self._browse)
+        row.addWidget(self.path)
+        row.addWidget(browse)
+        lay.addLayout(row)
+
+        self.info = QLabel('— no file —')
+        self.info.setStyleSheet('color: #666;')
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+
+        form = QFormLayout()
+        self.combos = {}
+        for role in sf.ROLES:
+            c = QComboBox()
+            c.currentIndexChanged.connect(self._changed)
+            self.combos[role] = c
+            form.addRow(sf.ROLE_LABELS[role], c)
+        self.n_avg = QSpinBox()
+        self.n_avg.setRange(0, 1000000)
+        self.n_avg.setSpecialValueText('not known')
+        self.n_avg.setToolTip('Averages behind the spectra. With few '
+                              'averages per input the coherence reads '
+                              'high; give it and the table says so.')
+        form.addRow('Number of averages', self.n_avg)
+        self.label = QLineEdit()
+        form.addRow('Label', self.label)
+        lay.addLayout(form)
+
+        self.status = QLabel('')
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Ok).setText('Analyse')
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        lay.addWidget(self.buttons)
+        self._changed()
+
+    # ---- file ----
+    def _browse(self):
+        fn, _ = QFileDialog.getOpenFileName(
+            self, 'Select a spectra file', self.path.text() or self._start,
+            'Spectra (*.mat *.npz);;All files (*)')
+        if fn:
+            self.path.setText(fn)
+            self._load()
+
+    def _load(self):
+        fn = self.path.text().strip()
+        if not fn or fn == getattr(self, '_loaded', None):
+            return
+        try:
+            self.arrays, self.texts = self.sf.load_arrays(fn)
+        except Exception as exc:
+            self.arrays, self.texts = {}, {}
+            self.info.setText(f'Could not read this file — {exc}')
+            self._fill({})
+            return
+        self._loaded = fn
+        self.info.setText(
+            f'{len(self.arrays)} numeric variables, {len(self.texts)} text '
+            f'variables. The roles below are a first guess from names and '
+            f'shapes — check them.')
+        if not self.label.text().strip():
+            self.label.setText(Path(fn).stem)
+        self._fill(self.sf.guess_roles(self.arrays, self.texts))
+
+    def _fill(self, roles):
+        F = None
+        if roles.get('freq'):
+            F = int(np.asarray(self.arrays[roles['freq']]).size)
+        for role, combo in self.combos.items():
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(self.NONE, None)
+            for k in self.sf.candidates(self.arrays, role, F, self.texts):
+                shape = (self.sf.describe(self.arrays[k])
+                         if k in self.arrays else 'text')
+                combo.addItem(f'{k}    ({shape})', k)
+            want = roles.get(role)
+            i = combo.findData(want) if want else 0
+            combo.setCurrentIndex(max(i, 0))
+            combo.blockSignals(False)
+        self._changed()
+
+    # ---- state ----
+    def roles(self):
+        return {r: c.currentData() for r, c in self.combos.items()}
+
+    def _changed(self, *_):
+        # the other lists depend on the number of frequency lines
+        roles = self.roles()
+        f = roles.get('freq')
+        F = int(np.asarray(self.arrays[f]).size) if f else None
+        if F != getattr(self, '_F', None) and self.arrays:
+            self._F = F
+            self._fill(roles)
+            return
+        problem = (self.sf.check_roles(roles) if self.arrays
+                   else 'Choose a file.')
+        self.status.setText(problem or 'Ready.')
+        self.status.setStyleSheet('color: #a33;' if problem else
+                                  'color: #2a7;')
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(not problem)
+
+    def run(self):
+        """The analysis for the current choices (raises ValueError)."""
+        return self.sf.analyze_file(
+            self.arrays, self.roles(), self.texts,
+            n_avg=self.n_avg.value(),
+            label=self.label.text().strip())
 
 
 # =============================================================================
@@ -1008,13 +1161,22 @@ class MainWindow(QMainWindow):
         self.btn_plots = QPushButton('Regenerate Plots')
         self.btn_plots.setEnabled(False)
         self.btn_plots.clicked.connect(self.build_figures)
+        self.btn_spectra = QPushButton('Analyse Spectra File …')
+        self.btn_spectra.setToolTip(
+            'For a test where only spectra were kept: the coherent / '
+            'non-coherent / out-of-band split from stored frequency '
+            'responses, cross-spectra and coherence (.mat or .npz). '
+            'Independent of the record above.')
+        self.btn_spectra.clicked.connect(self.analyse_spectra_file)
+        self._sp_res = None
 
         btns = QGridLayout()
         btns.addWidget(self.btn_preview, 0, 0)
         btns.addWidget(self.btn_plots, 0, 1)
         btns.addWidget(self.btn_run, 1, 0)
         btns.addWidget(self.btn_nl, 1, 1)
-        btns.addWidget(self.btn_stop, 2, 0, 1, 2)
+        btns.addWidget(self.btn_spectra, 2, 0, 1, 2)
+        btns.addWidget(self.btn_stop, 3, 0, 1, 2)
 
         left = QWidget()
         ll = QVBoxLayout(left)
@@ -1506,6 +1668,8 @@ class MainWindow(QMainWindow):
                 except Exception:
                     self.append_log('[plot] nonlinearity pages failed:\n'
                                     + traceback.format_exc())
+            if self._sp_res is not None:
+                self._show_spectra_tab(front=False)
             if select:
                 for i in range(self.tabs.count()):
                     if self.tabs.tabText(i) == select:
@@ -1522,6 +1686,68 @@ class MainWindow(QMainWindow):
                 f'{len(self._figs)} figures')
         finally:
             QApplication.restoreOverrideCursor()
+
+    # ------------------------------------------------------------------
+    # spectra file
+    # ------------------------------------------------------------------
+    SPECTRA_TAB = 'Spectra file'
+
+    def analyse_spectra_file(self):
+        """Pick a file of stored spectra, say which variable is what, and
+        show the coherent / non-coherent split."""
+        import contextlib
+        import io
+        start = self.params.w['data_file'].text().strip()
+        dlg = SpectraDialog(self, str(Path(start).parent) if start else '')
+        if getattr(self, '_sp_path', None):
+            dlg.path.setText(self._sp_path)
+            dlg._load()
+        if dlg.exec() != QDialog.Accepted:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            res = dlg.run()
+        except Exception as exc:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, 'Spectra file', str(exc))
+            self.append_log(f'[spectra file] {exc}')
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._sp_path = dlg.path.text().strip()
+        self._sp_res = res
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            res.table()
+        self.append_log('\n' + '=' * 62)
+        self.append_log(f'  Spectra file — {Path(self._sp_path).name}')
+        chosen = ', '.join(f'{r}={k}' for r, k in dlg.roles().items() if k)
+        self.append_log(f'  {chosen}')
+        self.append_log(f"  {getattr(res, 'route_note', '')}")
+        self.append_log('=' * 62)
+        self.append_log(text.getvalue())
+        self._show_spectra_tab(front=True)
+        self.statusBar().showMessage(
+            f'Spectra file analysed: {len(res.names)} responses')
+
+    def _show_spectra_tab(self, front=True):
+        from cva_spectra import plot_record
+        for i in reversed(range(self.tabs.count())):
+            w = self.tabs.widget(i)
+            if (self.tabs.tabText(i) == self.SPECTRA_TAB
+                    or (isinstance(w, QLabel)
+                        and self.tabs.tabText(i) == 'Figures')):
+                self.tabs.removeTab(i)
+        try:
+            fig = plot_record(self._sp_res)
+        except Exception:
+            self.append_log('[plot] spectra file page failed:\n'
+                            + traceback.format_exc())
+            return
+        self._figs.append(fig)
+        i = self.tabs.addTab(FigureTab(fig), self.SPECTRA_TAB)
+        if front:
+            self.tabs.setCurrentIndex(i)
 
     # ------------------------------------------------------------------
     # analysis window

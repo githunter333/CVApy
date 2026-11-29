@@ -299,6 +299,26 @@ identical. Most of the remaining error is the window-to-window scatter of
 the direct fits. Predictions outside the levels the fit saw are held at the
 end values.
 
+### The space each local model uses
+
+`cva_subspace` compares windows by the space their local models read from
+the past block, with no mode tracking. `run_r6dof_subspace.py` runs it on
+the r6dof records.
+
+- `occupied_dimension(run)`: the number of directions of the past block
+  holding 99.9% of its variance over the whole record. One SVD, no model.
+  On the r6dof records it ranks them almost as the sweep's model order
+  does (linear 6, 10% tension loss 10, dead zone 19, cubic 20, cubic ss 24,
+  80% tension loss 26, cubic s 28).
+- `window_subspaces`, `containment`: how far the smaller of two windows'
+  spaces lies inside the larger (1 = inside). In the dead zone record the
+  loud windows' 6 directions lie inside the quiet windows' larger spaces to
+  0.999: the two conditions are nested, a common core with directions
+  added when quiet.
+- Compare whole spaces only. A part of a window's space (its first few
+  directions) moves with the excitation even in a linear record, so maps
+  made from windows cut to a common size overstate differences.
+
 ### How the regimes are found
 
 Each window's Φ is in that window's own state basis, so the entries of two Φ
@@ -505,6 +525,16 @@ not enough; they give only the coherent part.
   non-coherent share low; give `n_avg` and the table says so.
 - Skewness, kurtosis, the residual history, level dependence, coupling and
   regimes all need time histories.
+
+**In the GUI:** press **Analyse Spectra File …**, choose a MATLAB `.mat`
+or NumPy `.npz` file, and check which variable fills each role
+(frequencies, response spectral density or cross-spectral matrix,
+coherence, frequency responses, input cross-spectral matrix, channel
+names). The roles are guessed from names and shapes; the button stays
+disabled, with the reason shown, until the choices are enough. The table
+goes to the log and the page to a "Spectra file" tab. No record needs to be
+loaded. From a script the same thing is `cva_spectra_file.load_arrays`,
+`guess_roles` and `analyze_file`.
 
 `python run_blockhead.py --spectra` does this for the blockhead test from
 `Case01_XYZRXRYRZ_Group_Spectra.mat` and agrees with the time histories
