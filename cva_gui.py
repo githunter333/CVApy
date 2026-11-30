@@ -1948,7 +1948,17 @@ class MainWindow(QMainWindow):
                                          self.nn_ms, p, self.NN_PREFIX)
                 nn_note = self.nn_run.describe()
 
-            for title, fn in jobs:
+            import time as _time
+            self.progress.setRange(0, 100)
+            for k, (title, fn) in enumerate(jobs):
+                # say which page is being drawn before starting it: a page
+                # can take a minute or more and the window does not
+                # respond until it is done
+                self.statusBar().showMessage(
+                    f'Building figures — {title}  ({k + 1} of {len(jobs)})')
+                self.progress.setValue(int(100 * k / max(1, len(jobs))))
+                QApplication.processEvents()
+                t_page = _time.time()
                 try:
                     result = fn()
                 except Exception:
@@ -1968,7 +1978,11 @@ class MainWindow(QMainWindow):
                     self.tabs.addTab(FigureTab(fig), name)
                     if title == 'Time history':
                         th_fig = fig
+                took = _time.time() - t_page
+                if took >= 5:
+                    self.append_log(f'[plot] {title}: {took:.0f} s')
                 QApplication.processEvents()
+            self.progress.setValue(100 if jobs else 0)
 
             # Pages from the last nonlinearity analysis, redrawn here so
             # the channel, f max and DPI settings apply to them too.
