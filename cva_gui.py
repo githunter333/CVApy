@@ -58,6 +58,7 @@ from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QFont
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame,
     QGridLayout,
     QGroupBox,
@@ -333,6 +334,200 @@ class NonlinearWorker(QObject):
             self.done.emit(res, text)
         except Exception:
             self.failed.emit(traceback.format_exc())
+
+
+class NetworkWorker(QObject):
+    """Fits the neural network in a separate process (cva_nn_run), then
+    builds a run from its local models and takes that through the same
+    clustering and mode-shape stages as the sweep."""
+
+    done   = Signal(object, object, object)      # run, clust, ms
+    failed = Signal(str)
+    NN_ZETA_MAX = 0.05
+
+    def __init__(self, time, inputd, datout, fs, params, settings, template):
+        super().__init__()
+        self.data = (time, inputd, datout, fs)
+        self.p, self.settings, self.template = params, settings, template
+        self.lines = deque()
+        self.status = (0, 'Network fit …')
+        self._stop = False
+
+    def request_stop(self):
+        self._stop = True
+
+    def _line(self, line):
+        self.lines.append(line)
+        low = line.strip()
+        if low.startswith('epoch'):
+            try:
+                ep = int(low.split()[1].rstrip(':'))
+                n = max(1, int(self.settings['epochs']))
+                self.status = (2 + int(43 * ep / n),
+                               f'Network — one-step training, epoch {ep}/{n}')
+            except (ValueError, IndexError):
+                pass
+        elif low.startswith('tune epoch'):
+            try:
+                ep = int(low.split()[2].rstrip(',:'))
+                n = max(1, int(self.settings['tune_epochs']))
+                self.status = (45 + int(35 * min(ep, n) / n),
+                               f'Network — tuning over '
+                               f'{self.settings["steps"]} steps, '
+                               f'epoch {ep}/{n}')
+            except (ValueError, IndexError):
+                pass
+        elif low.startswith('linearising'):
+            self.status = (82, 'Network — local models at each window')
+
+    @Slot()
+    def execute(self):
+        from cva_nn_run import NetworkRun, fit_in_subprocess
+        p = self.p
+        time, inputd, datout, fs = self.data
+        saved_stdout = sys.stdout
+        try:
+            res = fit_in_subprocess(inputd, datout, fs, on_line=self._line,
+                                    stop=lambda: self._stop, **self.settings)
+            sys.stdout = _LineBuffer(self.lines)
+            self.status = (86, 'Network — building the run')
+            tpl = self.template
+            run = NetworkRun.from_result(
+                res, time, inputd, datout, fs, base_cfg=tpl.cfg,
+                in_names=tpl.in_names, out_names=tpl.out_names,
+                spec=tpl.spec, meta=tpl.meta)
+            run.eigenvalue_significance()
+            self.status = (90, 'Network — tracking modes')
+            print('\n--- Network: clustering and mode tracking ---')
+            # The network's local model keeps every pole of its companion
+            # form. The heavily damped ones are not modes of the structure,
+            # and split into "modal" responses they are large and cancel
+            # each other, so only lightly damped poles are tracked.
+            print(f'Tracking poles with damping below '
+                  f'{100 * self.NN_ZETA_MAX:.0f}% of critical')
+            clust = CVAPhiCluster(run, k_max=p['k_max'],
+                                  n_pca_var=p['n_pca_var'],
+                                  kmeans_rep=p['kmeans_rep'],
+                                  f_min=p['f_min'], f_max=p['f_max'],
+                                  zeta_max=self.NN_ZETA_MAX)
+            clust.fit(n_clusters=p['n_clusters'])
+            self.status = (96, 'Network — mode shapes')
+            print('\n--- Network: mode shapes ---')
+            ms = CVAModeShapes(run, clust, min_im_frac=p['min_im_frac'],
+                               f_min=p['f_min'], zeta_max=p['zeta_max'],
+                               n_modes_max=p['n_modes_max'])
+            ms.extract()
+            self.status = (100, 'Complete')
+            sys.stdout.flush()
+            self.done.emit(run, clust, ms)
+        except InterruptedError as e:
+            self.lines.append(f'\n*** {e} ***')
+            self.status = (0, 'Stopped')
+            self.done.emit(None, None, None)
+        except Exception:
+            try:
+                sys.stdout.flush()
+            except Exception:
+                pass
+            self.failed.emit(traceback.format_exc())
+        finally:
+            sys.stdout = saved_stdout
+
+
+class NetworkDialog(QDialog):
+    """Settings for the neural network fit."""
+
+    def __init__(self, parent, n_samples, fs, neighbors, eval_stride):
+        super().__init__(parent)
+        self.setWindowTitle('Fit Network')
+        self._n, self._fs = n_samples, fs
+        lay = QVBoxLayout(self)
+        note = QLabel(
+            'One network is fitted to the first part of the analysis '
+            'window: a linear model plus a small network on what it '
+            'leaves. It is trained on one-step error, then tuned on the '
+            'error over a short run of its own predictions. Its local '
+            'models at each window then go through the same plots as the '
+            'sweep, in tabs marked NN.')
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        f = QFormLayout()
+
+        def spin(val, lo, hi, tip):
+            w = QSpinBox()
+            w.setRange(lo, hi)
+            w.setValue(val)
+            w.setToolTip(tip)
+            return w
+        self.lags = spin(8, 2, 64, 'Response samples the model sees. The '
+                         'local model has lags x responses eigenvalues.')
+        self.steps = spin(10, 1, 50, 'Length of the run the network is '
+                          'tuned over. 1 = one-step training only. Keep it '
+                          'short: 5 to 10.')
+        self.epochs = spin(120, 1, 2000, 'Passes over the data in the '
+                           'one-step training.')
+        self.tune_epochs = spin(30, 1, 500, 'Passes over the data in the '
+                                'tuning.')
+        self.fit_pct = QDoubleSpinBox()
+        self.fit_pct.setRange(10.0, 100.0)
+        self.fit_pct.setValue(67.0)
+        self.fit_pct.setSuffix(' %')
+        self.fit_pct.setToolTip('Share of the window, from its start, the '
+                                'network is fitted to. The free-run error '
+                                'is measured on the rest.')
+        self.average = spin(int(neighbors), 16, 1000000,
+                            'Samples the network\'s slopes are averaged '
+                            'over for each local model. Starts at the '
+                            'sweep\'s neighbors, which makes the two '
+                            'comparable.')
+        stride = max(int(eval_stride), int(neighbors) // 4, 1)
+        stride = max(stride, int(np.ceil(n_samples / 2000)))
+        self.stride = spin(stride, 1, 1000000, 'Samples between local '
+                           'models.')
+        f.addRow('lags', self.lags)
+        f.addRow('tune over (steps)', self.steps)
+        f.addRow('training epochs', self.epochs)
+        f.addRow('tuning epochs', self.tune_epochs)
+        f.addRow('fit to the first', self.fit_pct)
+        f.addRow('average slopes over (samples)', self.average)
+        f.addRow('stride between local models', self.stride)
+        lay.addLayout(f)
+        self.cost = QLabel()
+        self.cost.setWordWrap(True)
+        lay.addWidget(self.cost)
+        for w in (self.epochs, self.tune_epochs, self.steps, self.stride):
+            w.valueChanged.connect(self._refresh)
+        self.fit_pct.valueChanged.connect(self._refresh)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Fit')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._refresh()
+
+    def _refresh(self, *_):
+        n_fit = self._n * self.fit_pct.value() / 100.0
+        # about 1.5 s per epoch per 100 000 samples for the one-step
+        # training, and that times the run length for the tuning (measured
+        # on six responses, one thread)
+        unit = 1.5 * n_fit / 1e5
+        steps = self.steps.value()
+        sec = unit * self.epochs.value()
+        if steps > 1:
+            sec += unit * self.tune_epochs.value() * 0.65 * steps / 2
+        n_win = self._n // max(1, self.stride.value())
+        self.cost.setText(
+            f'{self._n} samples in the window, {n_fit / self._fs:.1f} s '
+            f'fitted, {n_win} local models. Rough time: '
+            f'{max(sec, 5) / 60:.0f} to {max(2 * sec, 10) / 60:.0f} min.')
+
+    def settings(self):
+        return dict(lags=self.lags.value(), steps=self.steps.value(),
+                    epochs=self.epochs.value(),
+                    tune_epochs=self.tune_epochs.value(),
+                    fit_fraction=self.fit_pct.value() / 100.0,
+                    average=self.average.value(),
+                    stride=self.stride.value())
 
 
 # =============================================================================
@@ -1122,6 +1317,9 @@ class MainWindow(QMainWindow):
         self._nl_res = None          # results of the nonlinearity analyses
         self.clust_obj = None
         self.ms_obj = None
+        self.nn_run = None           # the network fit, as a run
+        self.nn_clust = None
+        self.nn_ms = None
         self.thread = None
         self.worker = None
         self._figs = []
@@ -1168,6 +1366,13 @@ class MainWindow(QMainWindow):
             'responses, cross-spectra and coherence (.mat or .npz). '
             'Independent of the record above.')
         self.btn_spectra.clicked.connect(self.analyse_spectra_file)
+        self.btn_nn = QPushButton('Fit Network …')
+        self.btn_nn.setToolTip(
+            'Fit a neural network to the loaded record, tuned over a '
+            'short run of its own predictions, and repeat the pipeline '
+            'plots for it in tabs marked NN. Needs PyTorch.')
+        self.btn_nn.setEnabled(False)
+        self.btn_nn.clicked.connect(self.start_network)
         self._sp_res = None
 
         btns = QGridLayout()
@@ -1175,7 +1380,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(self.btn_plots, 0, 1)
         btns.addWidget(self.btn_run, 1, 0)
         btns.addWidget(self.btn_nl, 1, 1)
-        btns.addWidget(self.btn_spectra, 2, 0, 1, 2)
+        btns.addWidget(self.btn_nn, 2, 0)
+        btns.addWidget(self.btn_spectra, 2, 1)
         btns.addWidget(self.btn_stop, 3, 0, 1, 2)
 
         left = QWidget()
@@ -1297,6 +1503,7 @@ class MainWindow(QMainWindow):
         work on that record, so they wait until it is read again."""
         if self.run_obj is None:
             return
+        self.btn_nn.setEnabled(False)
         self.btn_nl.setEnabled(False)
         self.btn_plots.setEnabled(False)
         self.statusBar().showMessage(
@@ -1358,8 +1565,10 @@ class MainWindow(QMainWindow):
         # A new record invalidates anything held from the previous one.
         self.run_obj, self.clust_obj, self.ms_obj = run, None, None
         self._nl_res = None
+        self.nn_run = self.nn_clust = self.nn_ms = None
         self.btn_plots.setEnabled(True)
         self.btn_nl.setEnabled(run.inputd is not None)
+        self.btn_nn.setEnabled(run.inputd is not None)
         self.progress.setValue(0)
         self.build_figures()
         # after build_figures, which writes its own status line
@@ -1412,6 +1621,7 @@ class MainWindow(QMainWindow):
         self.btn_run.setEnabled(False)
         self.btn_preview.setEnabled(False)
         self.btn_plots.setEnabled(False)
+        self.btn_nn.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.progress.setValue(0)
 
@@ -1450,8 +1660,10 @@ class MainWindow(QMainWindow):
         self.btn_run.setEnabled(True)
         self.btn_preview.setEnabled(True)
         self.btn_stop.setEnabled(False)
-        self.btn_nl.setEnabled(self.run_obj is not None
-                               and self.run_obj.inputd is not None)
+        has_in = (self.run_obj is not None
+                  and self.run_obj.inputd is not None)
+        self.btn_nl.setEnabled(has_in)
+        self.btn_nn.setEnabled(has_in)
 
     @Slot(object, object, object)
     def on_done(self, run, clust, ms):
@@ -1541,7 +1753,7 @@ class MainWindow(QMainWindow):
         self.append_log('  ' + ', '.join(steps))
         self.append_log('=' * 62)
         for b in (self.btn_run, self.btn_preview, self.btn_plots,
-                  self.btn_nl):
+                  self.btn_nl, self.btn_nn):
             b.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.progress.setValue(0)
@@ -1569,6 +1781,133 @@ class MainWindow(QMainWindow):
         self.build_figures(select='Nonlinearity')
 
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # neural network fit (cva_nn_run): the pipeline plots, from a network
+    # ------------------------------------------------------------------
+    NN_PREFIX = 'NN '
+
+    def start_network(self):
+        """Fit the network to the loaded record over the analysis window."""
+        if self.thread is not None:
+            return
+        run = self.run_obj
+        if run is None or run.datout is None or run.inputd is None:
+            QMessageBox.information(
+                self, 'No record',
+                'Load a record with an excitation channel first.')
+            return
+        import importlib.util
+        if importlib.util.find_spec('torch') is None:
+            QMessageBox.warning(
+                self, 'PyTorch not installed',
+                'The network fit needs PyTorch:\n\n    pip install torch')
+            return
+        try:
+            p = self.params.values()
+        except ValueError as e:
+            QMessageBox.warning(self, 'Check parameters', str(e))
+            return
+        t = np.asarray(run.time, float)
+        lo = t[0] if p['t_start'] is None else p['t_start']
+        hi = t[-1] if p['t_end'] is None else p['t_end']
+        m = (t >= lo) & (t <= hi)
+        if m.sum() < 4096:
+            QMessageBox.warning(
+                self, 'Window too short',
+                f'The analysis window holds {int(m.sum())} samples; the '
+                f'network needs several thousand at least.')
+            return
+        dlg = NetworkDialog(self, int(m.sum()), float(run.fs),
+                            p['neighbors'], p['eval_stride'])
+        if dlg.exec() != QDialog.Accepted:
+            return
+        st = dlg.settings()
+        if st['average'] >= m.sum() // 2:
+            QMessageBox.warning(
+                self, 'Averaging span too long',
+                'The slopes would be averaged over more than half the '
+                'window. Shorten the span.')
+            return
+        U = np.asarray(run.inputd, float).reshape(len(t), -1)[m]
+        Y = np.asarray(run.datout, float)[m]
+
+        self._fail_title = 'Network fit failed'
+        self.append_log('\n' + '=' * 62)
+        self.append_log(f'  Network fit — {t[m][0]:.3f} to {t[m][-1]:.3f} s, '
+                        f'{int(m.sum())} samples, {Y.shape[1]} responses')
+        self.append_log('  ' + ', '.join(f'{k}={v:.3g}' if isinstance(v, float)
+                                         else f'{k}={v}'
+                                         for k, v in st.items()))
+        self.append_log('=' * 62)
+        for b in (self.btn_run, self.btn_preview, self.btn_plots,
+                  self.btn_nl, self.btn_nn):
+            b.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.progress.setValue(0)
+
+        self.thread = QThread(self)
+        self.worker = NetworkWorker(t[m], U, Y, float(run.fs), p, st, run)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.execute)
+        self.worker.done.connect(self.on_network_done)
+        self.worker.failed.connect(self.on_failed)
+        self._last_status = None
+        self._poll.start()
+        self.thread.start()
+
+    @Slot(object, object, object)
+    def on_network_done(self, run, clust, ms):
+        self._teardown_thread()
+        self.btn_plots.setEnabled(self.run_obj is not None)
+        if run is None:
+            return
+        self.nn_run, self.nn_clust, self.nn_ms = run, clust, ms
+        self.append_log('\n' + run.describe())
+        self.append_log(repr(clust))
+        self.build_figures(select=self.NN_PREFIX + 'Free run')
+
+    # ------------------------------------------------------------------
+    def _model_jobs(self, run, clust, ms, p, prefix=''):
+        """The plots drawn from a set of local models: the sweep's, or the
+        network's (prefix 'NN ')."""
+        jobs = []
+        has = bool(run.windows)
+        if p['plot_significance'] and has:
+            jobs.append(('Significance', lambda: run.plot_significance(
+                z_threshold=p['z_threshold'] or None, dpi=p['dpi'])))
+        if p['plot_freq_deviation'] and has:
+            jobs.append(('Freq deviation',
+                         lambda: run.plot_frequency_deviation(
+                             band_half=p['band_half'],
+                             ma_window=p['ma_window'], dpi=p['dpi'])))
+        if p['plot_reconstruction'] and has:
+            jobs.append(('Reconstruction', lambda: run.plot_reconstruction(
+                channel=p['channel'], dpi=p['dpi'])))
+        if p['plot_iterated'] and has:
+            jobs.append(('Free run' if prefix else 'Iterated pred.',
+                         lambda: run.plot_iterated_prediction(
+                             channel=p['channel'], iter_K=p['iter_K'],
+                             iter_stride=p['iter_stride'], dpi=p['dpi'])))
+        if p['plot_clusters'] and clust is not None:
+            jobs += [
+                ('PCA variance', lambda: clust.plot_pca_variance(dpi=p['dpi'])),
+                ('Regime test',  lambda: clust.plot_elbow(dpi=p['dpi'])),
+                ('Regimes',      lambda: clust.plot_regime_timeseries(dpi=p['dpi'])),
+                ('z-plane',      lambda: clust.plot_eigenvalues_zplane(dpi=p['dpi'])),
+                ('Cluster ampl.', lambda: clust.plot_cluster_amplitude(dpi=p['dpi'])),
+                ('PCA scatter',  lambda: clust.plot_pca_scatter(dpi=p['dpi'])),
+                ('Modal levels', lambda: clust.plot_modal_levels(
+                    channel=p['channel'], dpi=p['dpi'])),
+                ('Conditions',   lambda: clust.plot_conditions(dpi=p['dpi'])),
+            ]
+        if p['plot_modes'] and ms is not None:
+            jobs += [
+                ('Regime modes', lambda: ms.plot_regime_comparison(dpi=p['dpi'])),
+                ('Modes/cluster', lambda: ms.plot_per_cluster(dpi=p['dpi'])),
+                ('Mode magnitude', lambda: ms.plot_magnitude_overlay(dpi=p['dpi'])),
+            ]
+        return [(prefix + t, fn) for t, fn in jobs]
+
     def build_figures(self, *_, select=None):
         if self.run_obj is None:
             return
@@ -1601,38 +1940,13 @@ class MainWindow(QMainWindow):
                              lambda: run.plot_spectral_density(
                                  nperseg=p['psd_nperseg'],
                                  f_max=p['psd_fmax'], dpi=p['dpi'])))
-            if p['plot_significance'] and has_cva:
-                jobs.append(('Significance', lambda: run.plot_significance(
-                    z_threshold=p['z_threshold'] or None, dpi=p['dpi'])))
-            if p['plot_freq_deviation'] and has_cva:
-                jobs.append(('Freq deviation', lambda: run.plot_frequency_deviation(
-                    band_half=p['band_half'], ma_window=p['ma_window'],
-                    dpi=p['dpi'])))
-            if p['plot_reconstruction'] and has_cva:
-                jobs.append(('Reconstruction', lambda: run.plot_reconstruction(
-                    channel=p['channel'], dpi=p['dpi'])))
-            if p['plot_iterated'] and has_cva:
-                jobs.append(('Iterated pred.', lambda: run.plot_iterated_prediction(
-                    channel=p['channel'], iter_K=p['iter_K'],
-                    iter_stride=p['iter_stride'], dpi=p['dpi'])))
-            if p['plot_clusters'] and clust is not None:
-                jobs += [
-                    ('PCA variance', lambda: clust.plot_pca_variance(dpi=p['dpi'])),
-                    ('Regime test',  lambda: clust.plot_elbow(dpi=p['dpi'])),
-                    ('Regimes',      lambda: clust.plot_regime_timeseries(dpi=p['dpi'])),
-                    ('z-plane',      lambda: clust.plot_eigenvalues_zplane(dpi=p['dpi'])),
-                    ('Cluster ampl.', lambda: clust.plot_cluster_amplitude(dpi=p['dpi'])),
-                    ('PCA scatter',  lambda: clust.plot_pca_scatter(dpi=p['dpi'])),
-                    ('Modal levels', lambda: clust.plot_modal_levels(
-                        channel=p['channel'], dpi=p['dpi'])),
-                    ('Conditions',   lambda: clust.plot_conditions(dpi=p['dpi'])),
-                ]
-            if p['plot_modes'] and ms is not None:
-                jobs += [
-                    ('Regime modes', lambda: ms.plot_regime_comparison(dpi=p['dpi'])),
-                    ('Modes/cluster', lambda: ms.plot_per_cluster(dpi=p['dpi'])),
-                    ('Mode magnitude', lambda: ms.plot_magnitude_overlay(dpi=p['dpi'])),
-                ]
+            if has_cva:
+                jobs += self._model_jobs(run, clust, ms, p)
+            nn_note = None
+            if self.nn_run is not None:
+                jobs += self._model_jobs(self.nn_run, self.nn_clust,
+                                         self.nn_ms, p, self.NN_PREFIX)
+                nn_note = self.nn_run.describe()
 
             for title, fn in jobs:
                 try:
@@ -1646,6 +1960,10 @@ class MainWindow(QMainWindow):
                     if not isinstance(fig, Figure):
                         continue
                     name = title if len(figs) == 1 else f'{title} {i}'
+                    if nn_note and title.startswith(self.NN_PREFIX):
+                        # say on the page itself which model it shows
+                        fig.text(0.005, 0.995, nn_note, fontsize=8,
+                                 color='tab:red', ha='left', va='top')
                     self._figs.append(fig)
                     self.tabs.addTab(FigureTab(fig), name)
                     if title == 'Time history':

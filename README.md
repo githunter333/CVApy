@@ -678,6 +678,36 @@ response on the last 20 s):
   about 75% of windows against the sweep's 90% and more. Tuning changed
   prediction far more than it changed the modes.
 
+The network in the GUI, and as a run. `cva_nn_run.py` presents a fitted
+network as a `CVARun`: each window holds the network's local model there (the
+averaged slopes in companion form) in the same fields a sweep window has, so
+clustering, mode tracking, modal levels, conditions, mode shapes and
+reconstruction all work on it unchanged.
+
+    from cva_nn_run import fit_in_subprocess, NetworkRun
+    res = fit_in_subprocess(u, y, fs, steps=10)          # fits in a child process
+    run = NetworkRun.from_result(res, t, u, y, fs)
+    clust = CVAPhiCluster(run); clust.fit()
+
+In the GUI, load a record and press "Fit Network …". A dialog asks for the
+lags, the length of the tuning run, the epochs, the share of the window to
+fit, and the span and stride of the local models. The fit runs in a separate
+process with its progress in the log, and every pipeline plot is then repeated
+for the network in tabs marked "NN", beside the sweep's own. Three things
+differ from the sweep's pages:
+
+- The order is the same in every window (responses x lags), so the model
+  order indicator, and the part of the conditions test that uses it, say
+  nothing for a network.
+- "NN Free run" replaces "Iterated pred.": the network run on its own
+  predictions against the single linear model.
+- The companion form keeps every pole, including heavily damped ones with no
+  physical meaning; split into modal responses those are large and cancel
+  each other. The GUI therefore tracks only poles with damping below 5% of
+  critical for the network. A real mode the network gives negative damping
+  in many windows (the lowest dead zone modes, for one) can then fall below
+  the presence requirement and be missing from "NN Modal levels".
+
 Load order: PyTorch and scikit-learn each bring an OpenMP library, and the
 process aborts in scikit-learn's clustering if PyTorch was loaded first.
 `cva_nn` loads scikit-learn first; do the same in any script that imports
