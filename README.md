@@ -739,6 +739,23 @@ response begins (`cva_record.assumed_impulse`), shows it as the excitation,
 and the network dialog is set to responses only. A file with a single data
 column is taken to be such a record.
 
+"Far lags" lets the model see a few samples further back than the adjacent
+lags, for a slow mode beside a fast one. With 3 lags and far lags 13, 25 the
+model sees the samples 1, 2, 3, 13 and 25 back: it reaches half a cycle of a
+mode with 50 samples per cycle on 5 coefficients per response, where adjacent
+lags over the same span would need 25. The number of coefficients matters
+when one mode modulates another. A mode modulated at a steady rate is exactly
+a linear system of higher order (a carrier and its sidebands), and with enough
+coefficients the linear part of the model takes that description and leaves
+the network nothing to learn; the local models then show no modulation. With
+few coefficients the network has to carry it. In code,
+`fit_and_linearise(u, y, fs, lags=3, far_lags=(13, 25))`, or
+`NarxModel.fit(u, y, fs, delays=(1, 2, 3, 13, 25))`. The local models then
+cover every sample back to the furthest delay, so they have more poles than
+the model has coefficients; the extra ones are not physical. It is a
+compromise: on the dumbbell ringdown it was tried on, it kept a third of a
+modulation that 3 adjacent lags showed in full and 16 lags did not show at all.
+
 On a simulated two-mass ringdown with a cubic spring (8 s at 1000 Hz), one
 free run over the whole record has error 0.09 for the single linear model and
 0.02 for the network, with the input or without it, and the second mode's

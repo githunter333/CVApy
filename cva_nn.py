@@ -80,19 +80,36 @@ def _held_out(n: int, holdout: str = 'end', blocks: int = 20):
     return val
 
 
-def regressors(u, y, lags: int):
+def _delays(lags: int, delays=None):
+    """The samples back from the target that the model sees: 1 .. lags, or
+    the given list (sorted, each at least 1)."""
+    if delays is None or len(delays) == 0:
+        return tuple(range(1, int(lags) + 1))
+    d = tuple(sorted({int(v) for v in delays}))
+    if d[0] < 1:
+        raise ValueError('a delay is a number of samples back, 1 or more')
+    return d
+
+
+def regressors(u, y, lags: int, delays=None):
     """Regression arrays for one-step prediction.
 
     Row k predicts sample t+1 = k + lags from
     [y(t), y(t-1), ..., y(t-lags+1), u(t+1), u(t), ..., u(t-lags+1)].
     Returns X (n, n_out*lags + n_in*(lags+1)), Y (n, n_out) and the sample
-    index of each target."""
+    index of each target.
+
+    delays, if given, replaces the adjacent samples by the samples that
+    many back from the target (1 is the last sample): the responses at
+    those delays, and the input now and at those delays. The first target
+    is then sample max(delays), and `lags` is not used."""
     y = np.asarray(y, float)
     u = _inputs(u, len(y))
     N = len(y)
-    tgt = np.arange(lags, N)
-    cols = [y[tgt - 1 - k] for k in range(lags)]
-    cols += [u[tgt - k] for k in range(lags + 1)]
+    d = _delays(lags, delays)
+    tgt = np.arange(d[-1], N)
+    cols = [y[tgt - k] for k in d]
+    cols += [u[tgt]] + [u[tgt - k] for k in d]
     return np.hstack(cols), y[tgt], tgt
 
 
@@ -110,6 +127,17 @@ class NarxModel:
     net: object = None            # torch module or None
     history: list = None          # validation error by epoch
     holdout: str = 'end'          # rows kept back to choose the network by
+    delays: tuple = None          # samples back the model sees; None = 1..lags
+
+    @property
+    def taps(self):
+        """The delays the model sees, in samples back from the target."""
+        return _delays(self.lags, self.delays)
+
+    @property
+    def reach(self):
+        """How far back the model sees: the history a prediction needs."""
+        return self.taps[-1]
 
     # ------------------------------------------------------------------
     # fitting
@@ -118,7 +146,8 @@ class NarxModel:
     def fit(cls, u, y, fs: float, lags: int = 8, hidden: int = 128,
             layers: int = 3, epochs: int = 120, lr: float = 2e-3,
             batch: int = 1024, seed: int = 0, verbose: bool = False,
-            steps: int = 1, tune_epochs: int = 30, holdout: str = 'end'):
+            steps: int = 1, tune_epochs: int = 30, holdout: str = 'end',
+            delays=None):
         """
         u, y    : training input (N,) or (N, n_in) and responses (N, n_out).
         lags    : response samples the model sees. The local linear model
@@ -132,9 +161,19 @@ class NarxModel:
                   'end' (the last tenth) or 'spread' (short stretches all
                   along the record, for a transient). See _held_out.
 
+        delays  : samples back from the target that the model sees, in
+                  place of the adjacent 1 .. lags; for example
+                  (1, 2, 3, 13, 25). `lags` is then their number. A few
+                  adjacent delays and a few far ones let the model reach a
+                  slow mode without the many coefficients that adjacent
+                  lags over the same span would give the linear part.
+
         u may be None for a model with no input (a free decay).
         """
-        X, Y, _ = regressors(u, y, lags)
+        delays = None if delays is None else _delays(lags, delays)
+        if delays is not None:
+            lags = len(delays)
+        X, Y, _ = regressors(u, y, lags, delays)
         y = np.asarray(y, float)
         n_out = y.shape[1]
         n_in = _inputs(u, len(y)).shape[1]
@@ -146,7 +185,7 @@ class NarxModel:
         coef = np.linalg.lstsq(G, Ys, rcond=None)[0]
         m = cls(fs=fs, lags=lags, n_out=n_out, n_in=n_in, x_mean=xm,
                 x_std=xs, y_std=ys, A=coef[:-1].T.copy(), b=coef[-1].copy(),
-                history=[], holdout=holdout)
+                history=[], holdout=holdout, delays=delays)
         if hidden <= 0:
             return m
 
@@ -233,7 +272,7 @@ class NarxModel:
         if self.net is None:
             raise ValueError('the single linear model has nothing to tune')
         torch = _torch()
-        L, net = self.lags, self.net
+        D, M, net = self.taps, self.reach, self.net
         y = np.asarray(y, float)
         yt = torch.from_numpy(y)
         ut = torch.from_numpy(_inputs(u, len(y)))
@@ -241,7 +280,7 @@ class NarxModel:
         # run is judged by. (Scaling by the one-step remainder instead put
         # nearly all the weight on the channels the linear part fits best.)
         scale = torch.from_numpy(self.y_std)
-        tgt = np.arange(L, len(y) - steps + 1)
+        tgt = np.arange(M, len(y) - steps + 1)
         held = _held_out(len(tgt), self.holdout)
         val = torch.from_numpy(tgt[held])
         # a training run must not reach into a held-out stretch
@@ -252,11 +291,11 @@ class NarxModel:
         idx_all = tgt[~near].copy()
 
         def run_loss(t0, k):
-            hist = [yt[t0 - 1 - i] for i in range(L)]
+            hist = [yt[t0 - 1 - i] for i in range(M)]
             tot = 0.0
             for s in range(k):
-                x = torch.cat(hist + [ut[t0 + s - i] for i in range(L + 1)],
-                              dim=1)
+                x = torch.cat([hist[d - 1] for d in D] + [ut[t0 + s]]
+                              + [ut[t0 + s - d] for d in D], dim=1)
                 pred = self._forward_t(x)
                 e2 = ((pred - yt[t0 + s]) / scale) ** 2
                 if cap:
@@ -354,7 +393,7 @@ class NarxModel:
 
     def one_step_error(self, u, y):
         """rms one-step error over rms response, per channel."""
-        X, Y, _ = regressors(u, y, self.lags)
+        X, Y, _ = regressors(u, y, self.lags, self.delays)
         return np.sqrt(np.mean((self.predict(X) - Y) ** 2, axis=0)) / Y.std(0)
 
     def free_run(self, u, y, starts: Sequence[int], steps: int):
@@ -362,14 +401,15 @@ class NarxModel:
         predictions, driven by the measured input. Returns
         (n_starts, steps, n_out) predictions for samples start..start+steps-1.
         """
-        L = self.lags
+        D, M = self.taps, self.reach
         y = np.asarray(y, float)
         u2 = _inputs(u, len(y))
         starts = np.asarray(starts)
-        hist = [y[starts - 1 - k] for k in range(L)]
+        hist = [y[starts - 1 - k] for k in range(M)]
         out = np.empty((len(starts), steps, self.n_out))
         for s in range(steps):
-            x = np.hstack(hist + [u2[starts + s - k] for k in range(L + 1)])
+            x = np.hstack([hist[d - 1] for d in D] + [u2[starts + s]]
+                          + [u2[starts + s - d] for d in D])
             pred = self.predict(x)
             pred = np.clip(pred, -1e6 * self.y_std, 1e6 * self.y_std)
             out[:, s] = pred
@@ -384,7 +424,7 @@ class NarxModel:
         y = np.asarray(y, float)
         H = int(max(horizons))
         every = every or max(H // 2, 1)
-        starts = np.arange(self.lags, len(y) - H, every)
+        starts = np.arange(self.reach, len(y) - H, every)
         P = self.free_run(u, y, starts, H)
         scale = y.std(0)
         err = []
@@ -403,8 +443,9 @@ class NarxModel:
         y = np.asarray(y, float)
         u2 = _inputs(u, len(y))
         at = np.asarray(at)
-        X = np.hstack([y[at - 1 - k] for k in range(L)]
-                      + [u2[at - k] for k in range(L + 1)])
+        D = self.taps
+        X = np.hstack([y[at - d] for d in D] + [u2[at]]
+                      + [u2[at - d] for d in D])
         ny = n_out * L
         scale = self.y_std[:, None] / self.x_std[None, :ny]
         if self.net is None:
@@ -428,7 +469,7 @@ class NarxModel:
         cycle; the average over a window is what a model fitted to that
         window sees."""
         at = np.asarray(at)
-        lo, hi = self.lags + 1, len(y) - 1
+        lo, hi = self.reach + 1, len(y) - 1
         grid = np.arange(lo, hi + 1, step)
         J = self.local_slopes(u, y, grid)
         c = np.concatenate([np.zeros((1,) + J.shape[1:]), np.cumsum(J, 0)])
@@ -436,6 +477,20 @@ class NarxModel:
         b = np.clip(np.searchsorted(grid, at + average // 2), a + 1,
                     len(grid))
         return (c[b] - c[a]) / (b - a)[:, None, None]
+
+    def full_slopes(self, J):
+        """Slopes laid out over every sample back to `reach`, zero at the
+        delays the model does not see: (..., n_out, n_out*reach). With
+        adjacent lags this is J unchanged."""
+        n_out, D = self.n_out, self.taps
+        J = np.asarray(J)[..., :n_out * len(D)]
+        if D == tuple(range(1, len(D) + 1)):
+            return J
+        out = np.zeros(J.shape[:-1] + (n_out * D[-1],))
+        for i, d in enumerate(D):
+            out[..., (d - 1) * n_out:d * n_out] = \
+                J[..., i * n_out:(i + 1) * n_out]
+        return out
 
     def local_modes(self, u, y, at: Sequence[int], f_max: float = None,
                     zeta_max: float = 0.2, average: int = 0):
@@ -453,10 +508,13 @@ class NarxModel:
         Returns a list (one per sample) of dicts: freq (Hz), zeta, pole,
         shape (n_modes, n_out) complex, unit length, largest component
         real; oscillatory poles only, one of each conjugate pair."""
-        L, n_out = self.lags, self.n_out
+        L, n_out = self.reach, self.n_out
         f_max = f_max or self.fs / 2
         J = (self.averaged_slopes(u, y, at, average) if average > 1
              else self.local_slopes(u, y, at))
+        # spaced delays: the companion form covers every sample back to the
+        # furthest, so it has more poles than the model has coefficients
+        J = self.full_slopes(J)
         ny = n_out * L
         shift = np.zeros((ny, ny))
         shift[n_out:, :ny - n_out] = np.eye(ny - n_out)

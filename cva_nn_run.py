@@ -51,7 +51,7 @@ DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 layers=3, fit_fraction=2 / 3, stride=250, average=960,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
                 n_traces=40, seed=0, transient=False, response_only=False,
-                whole_max=20000)
+                whole_max=20000, far_lags=())
 
 
 # =============================================================================
@@ -72,10 +72,22 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
                     was not measured; the record must start after the
                     impact. u is then used for nothing.
 
+    far_lags      : samples back, beyond the adjacent `lags`, that the model
+                    also sees; (13, 25) with lags=3 gives delays 1, 2, 3,
+                    13, 25. For a slow mode beside a fast one: the model
+                    reaches a good part of the slow cycle with few
+                    coefficients. The local models then cover every sample
+                    back to the furthest delay, and 'lags' in the result is
+                    that reach.
+
     Returns a dict of plain arrays (what NetworkRun.from_result needs)."""
     from cva_nn import NarxModel            # loads scikit-learn, then PyTorch
     s = {**DEFAULTS, **settings}
     L, steps = int(s['lags']), int(s['steps'])
+    far = sorted({int(v) for v in s['far_lags'] if int(v) > L})
+    delays = tuple(range(1, L + 1)) + tuple(far) if far else None
+    n_adj = L
+    L = delays[-1] if far else L        # from here on: how far back it sees
     y = np.asarray(y, float)
     transient = bool(s['transient'])
     free = bool(s['response_only'])
@@ -93,9 +105,13 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
            else f'{u.shape[1]} input(s)')
         + ('; fitted on the whole record (transient)' if ntr == N
            else f'; fitted on the first {ntr / fs:.1f} s'), flush=True)
-    lin = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=L, hidden=0)
+    if far:
+        say(f'  delays (samples back): {", ".join(map(str, delays))}')
+    lin = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=n_adj, hidden=0,
+                        delays=delays)
     say('  training on one-step error ...', flush=True)
-    net = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=L, hidden=int(s['hidden']),
+    net = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=n_adj, delays=delays,
+                        hidden=int(s['hidden']),
                         layers=int(s['layers']), epochs=int(s['epochs']),
                         seed=int(s['seed']), verbose=verbose,
                         holdout=holdout)
@@ -106,7 +122,8 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     H = [int(h) for h in s['horizons'] if h < len(yt) // 4]
     res = dict(lags=L, steps=steps, fs=float(fs), n_fit=ntr, test_from=lo,
                horizons=np.array(H), transient=int(transient),
-               response_only=int(free))
+               response_only=int(free),
+               delays=np.array(delays if far else range(1, L + 1)))
     res['one_lin'] = lin.one_step_error(ut, yt)
     res['one_one'] = net.one_step_error(ut, yt)
     res['err_lin'] = lin.free_run_error(ut, yt, H)[0]
@@ -154,8 +171,8 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     res['kws'] = kws
     res['average'] = average
     res['stride'] = stride
-    res['slopes'] = net.averaged_slopes(u, y, at, average)
-    res['slopes_lin'] = lin.local_slopes(u, y, at[:1])[0]
+    res['slopes'] = net.full_slopes(net.averaged_slopes(u, y, at, average))
+    res['slopes_lin'] = lin.full_slopes(lin.local_slopes(u, y, at[:1])[0])
 
     say('  free-run error (rms error / rms response):')
     say('    ' + f"{'samples ahead':>22}" + ''.join(f'{h:>9d}' for h in H))
@@ -301,7 +318,12 @@ class NetworkRun(CVARun):
             where = 'fitted on the whole window (transient)'
         else:
             where = f"fitted on the first {int(r['n_fit']) / self.fs:.1f} s"
-        return (f"neural network, {int(r['lags'])} lags, {how}; {where}"
+        d = np.asarray(r.get('delays', []), int)
+        if len(d) and len(d) < int(r['lags']):
+            lags = f"{len(d)} lags at {', '.join(map(str, d))} samples back"
+        else:
+            lags = f"{int(r['lags'])} lags"
+        return (f"neural network, {lags}, {how}; {where}"
                 + ('; responses only, no input' if free else ''))
 
     def plot_iterated_prediction(self, channel=0, iter_K=10, iter_stride=100,

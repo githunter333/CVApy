@@ -477,6 +477,14 @@ class NetworkDialog(QDialog):
             return w
         self.lags = spin(8, 2, 64, 'Response samples the model sees. The '
                          'local model has lags x responses eigenvalues.')
+        self.far = QLineEdit()
+        self.far.setPlaceholderText('none; for example 13, 25')
+        self.far.setToolTip(
+            'Samples back, beyond the adjacent lags, that the model also '
+            'sees. For a slow mode beside a fast one: 3 lags and far lags '
+            '13, 25 reach half a cycle of a mode with 50 samples per cycle, '
+            'with 5 coefficients per response instead of 25. Fewer '
+            'coefficients leave more of a modulation to the network.')
         self.steps = spin(10, 1, 50, 'Length of the run the network is '
                           'tuned over. 1 = one-step training only. Keep it '
                           'short: 5 to 10.')
@@ -508,6 +516,7 @@ class NetworkDialog(QDialog):
         self.skip.setEnabled(False)
         self.free.toggled.connect(self.skip.setEnabled)
         f.addRow('lags', self.lags)
+        f.addRow('far lags (samples back)', self.far)
         f.addRow('tune over (steps)', self.steps)
         f.addRow('training epochs', self.epochs)
         f.addRow('tuning epochs', self.tune_epochs)
@@ -566,8 +575,19 @@ class NetworkDialog(QDialog):
             f'fitted, {n_win} local models. Rough time: '
             f'{max(sec, 5) / 60:.0f} to {max(2 * sec, 10) / 60:.0f} min.')
 
+    def far_lags(self):
+        """The far lags typed in, as whole numbers; text that is not a
+        number is left out."""
+        out = []
+        for part in self.far.text().replace(';', ',').replace(' ', ',') \
+                .split(','):
+            if part.strip().isdigit() and int(part) > self.lags.value():
+                out.append(int(part))
+        return sorted(set(out))
+
     def settings(self):
-        return dict(lags=self.lags.value(), steps=self.steps.value(),
+        return dict(lags=self.lags.value(), far_lags=self.far_lags(),
+                    steps=self.steps.value(),
                     epochs=self.epochs.value(),
                     tune_epochs=self.tune_epochs.value(),
                     fit_fraction=self.fit_pct.value() / 100.0,

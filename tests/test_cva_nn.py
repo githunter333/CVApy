@@ -142,6 +142,33 @@ def test_a_model_with_no_input_fits_a_free_decay():
     assert net.local_slopes(None, y2, [50, 500]).shape == (2, 2, 6)
 
 
+def test_spaced_delays_give_the_same_poles_with_fewer_coefficients():
+    u, y = _simulate(8000)
+    X, Y, tgt = regressors(u, y, 3, delays=(1, 2, 6))
+    assert tgt[0] == 6 and X.shape[1] == 2 * 3 + 4
+    # responses 1, 2 and 6 back, then the input now and 1, 2 and 6 back
+    assert np.array_equal(X[0, :6], np.r_[y[5], y[4], y[0]])
+    assert list(X[0, 6:]) == [u[6], u[5], u[4], u[0]]
+    full = NarxModel.fit(u, y, FS, lags=3, hidden=0)
+    assert full.taps == (1, 2, 3) and full.reach == 3
+    lin = NarxModel.fit(u, y, FS, lags=3, hidden=0, delays=(1, 2, 3, 7))
+    assert lin.lags == 4 and lin.reach == 7 and lin.A.shape == (2, 8 + 5)
+    assert lin.one_step_error(u, y).max() < 1e-3
+    assert lin.free_run_error(u, y, [200])[0][0] < 0.05
+    # the companion form covers all 7 samples back; the system's two modes
+    # are among its poles
+    J = lin.local_slopes(u, y, [100])
+    assert J.shape == (1, 2, 8) and lin.full_slopes(J).shape == (1, 2, 14)
+    ref = full.local_modes(u, y, [100])[0]
+    ref = ref['freq'][ref['zeta'] < 0.1][:2]
+    F, _, _ = track(lin.local_modes(u, y, [100]), ref, tol=0.01)
+    assert np.allclose(F[0], ref, rtol=5e-3)
+    net = NarxModel.fit(u, y, FS, lags=3, hidden=16, layers=1, epochs=3,
+                        steps=3, tune_epochs=2, delays=(1, 2, 3, 7))
+    assert net.free_run(u, y, [50, 500], 20).shape == (2, 20, 2)
+    assert net.averaged_slopes(u, y, [200, 900], 50).shape == (2, 2, 8)
+
+
 def test_held_out_rows_are_spread_along_a_transient():
     from cva_nn import _held_out
     end, spread = _held_out(2000), _held_out(2000, 'spread')

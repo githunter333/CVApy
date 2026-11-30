@@ -119,6 +119,34 @@ def test_transient_is_fitted_whole_and_tested_by_one_free_run():
         assert isinstance(run.plot_iterated_prediction(dpi=50), Figure)
 
 
+def test_far_lags_reach_further_back_and_still_make_a_run():
+    from test_cva_nn import _ring
+    u = np.zeros(4000)
+    u[5:8] = 1e6
+    _, y = _ring(u)
+    yy = y[20:]
+    res, _ = fit_and_linearise(None, yy, FS, verbose=False, transient=True,
+                               response_only=True, far_lags=(7, 12),
+                               **{**SETTINGS, 'stride': 100, 'average': 300})
+    assert list(res['delays']) == [1, 2, 3, 7, 12]
+    # 'lags' in the result is the reach; the slopes cover every sample back
+    assert int(res['lags']) == 12
+    assert res['slopes'].shape[1:] == (2, 2 * 12)
+    assert not res['slopes'][:, :, 2 * 3:2 * 6].any()
+    assert res['whole_lin_err'] < 0.02
+    N = len(yy)
+    run = NetworkRun.from_result(res, np.arange(N) / FS, np.zeros(N), yy, FS,
+                                 base_cfg=CVAConfig(freq_max=FS / 2),
+                                 verbose=False)
+    assert '5 lags at 1, 2, 3, 7, 12 samples back' in run.describe()
+    assert isinstance(run.plot_iterated_prediction(dpi=50), Figure)
+    # without far lags nothing changes
+    plain, _ = fit_and_linearise(None, yy, FS, verbose=False, transient=True,
+                                 response_only=True,
+                                 **{**SETTINGS, 'stride': 100, 'average': 300})
+    assert list(plain['delays']) == [1, 2, 3] and int(plain['lags']) == 3
+
+
 def test_record_of_responses_only_gets_an_assumed_impulse(tmp_path):
     import cva_record
     y = np.zeros((600, 2))
