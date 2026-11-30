@@ -1437,54 +1437,60 @@ class CVARun:
         print(f'\n=== Modal Reconstruction  (Ch {channel+1}) ===')
         all_recon = []
 
-        for b in range(n_bands):
-            flo, fhi = recon_bands[b]
-            rebuilt     = np.full(n_windows, np.nan)
-            rebuilt_uf  = np.full(n_windows, np.nan)
-            recon_times = np.full(n_windows, np.nan)
+        # One pass over the windows. The eigenvalues, the observation row and
+        # the state are the same for every band, so they are found once per
+        # window and each band only selects its eigenvalues.
+        rebuilt     = np.full((n_bands, n_windows), np.nan)
+        rebuilt_uf  = np.full((n_bands, n_windows), np.nan)
+        recon_times = np.full(n_windows, np.nan)
 
-            for j, wr in enumerate(self.windows):
-                if wr.rank==0: continue
-                idx_j = wr.window_idx
-                if idx_j >= self.past_db.shape[0]: break
-                target_idx = idx_j + lags
-                if target_idx >= len(self.time): continue
-                recon_times[j] = self.time[target_idx]
-                aug_query = np.concatenate([
+        for j, wr in enumerate(self.windows):
+            if wr.rank==0: continue
+            idx_j = wr.window_idx
+            if idx_j >= self.past_db.shape[0]: break
+            target_idx = idx_j + lags
+            if target_idx >= len(self.time): continue
+            recon_times[j] = self.time[target_idx]
+            aug_query = np.concatenate([
                 self.past_db[wr.window_idx, :],
                 self.inputd[wr.sample_idx, :]
-                ])
-                statenow = wr.Jnow @ aug_query
+            ])
+            statenow = wr.Jnow @ aug_query
 
-                ev_j, V_j = np.linalg.eig(wr.Phi)
-                freq_j    = np.abs(np.angle(ev_j))*fs/(2*np.pi)
-                in_band   = (freq_j>=flo)&(freq_j<=fhi)
-                try:
-                    Phi_filt = np.real(
-                        V_j @ np.diag(ev_j*in_band) @ np.linalg.inv(V_j))
-                except np.linalg.LinAlgError:
-                    continue
+            ev_j, V_j = np.linalg.eig(wr.Phi)
+            freq_j    = np.abs(np.angle(ev_j))*fs/(2*np.pi)
+            try:
+                modal_state = np.linalg.solve(V_j, statenow)
+            except np.linalg.LinAlgError:
+                continue
 
-                indp  = wr.indpast
-                nn_p1 = indp + lags
-                valid = (nn_p1>=0)&(nn_p1<len(original_resp))
-                if valid.sum()<2: continue
-                nb_sp  = wr.spast[valid,:]
-                nb_out = original_resp[nn_p1[valid]]
-                try:
-                    result,_,_,_ = np.linalg.lstsq(nb_sp, nb_out, rcond=None)
-                    C_obs = result
-                except np.linalg.LinAlgError:
-                    continue
+            indp  = wr.indpast
+            nn_p1 = indp + lags
+            valid = (nn_p1>=0)&(nn_p1<len(original_resp))
+            if valid.sum()<2: continue
+            nb_sp  = wr.spast[valid,:]
+            nb_out = original_resp[nn_p1[valid]]
+            try:
+                C_obs,_,_,_ = np.linalg.lstsq(nb_sp, nb_out, rcond=None)
+            except np.linalg.LinAlgError:
+                continue
 
-                rebuilt[j]    = float(np.real(C_obs @ Phi_filt @ statenow))
-                rebuilt_uf[j] = float(np.real(C_obs @ statenow))
+            # C Phi_filt x, with Phi_filt = V diag(ev in band) V^-1
+            terms = (C_obs @ V_j) * ev_j * modal_state
+            unfiltered = float(np.real(C_obs @ statenow))
+            for b in range(n_bands):
+                flo, fhi = recon_bands[b]
+                in_band = (freq_j>=flo)&(freq_j<=fhi)
+                rebuilt[b, j]    = float(np.real(terms[in_band].sum()))
+                rebuilt_uf[b, j] = unfiltered
 
-            vm = ~np.isnan(rebuilt)&~np.isnan(recon_times)
+        for b in range(n_bands):
+            flo, fhi = recon_bands[b]
+            vm = ~np.isnan(rebuilt[b])&~np.isnan(recon_times)
             all_recon.append(dict(flo=flo, fhi=fhi,
                                   times=recon_times[vm],
-                                  filtered=rebuilt[vm],
-                                  unfiltered=rebuilt_uf[vm]))
+                                  filtered=rebuilt[b, vm],
+                                  unfiltered=rebuilt_uf[b, vm]))
             print(f'  Band {b+1} ({flo:.0f}-{fhi:.0f} Hz): {vm.sum()} samples')
 
         n_rows  = n_bands+1
