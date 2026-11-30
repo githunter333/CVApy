@@ -437,21 +437,37 @@ class NetworkWorker(QObject):
 class NetworkDialog(QDialog):
     """Settings for the neural network fit."""
 
-    def __init__(self, parent, n_samples, fs, neighbors, eval_stride):
+    def __init__(self, parent, n_samples, fs, neighbors, eval_stride,
+                 transient=False, measured_input=True):
         super().__init__(parent)
         self.setWindowTitle('Fit Network')
         self._n, self._fs = n_samples, fs
         lay = QVBoxLayout(self)
         note = QLabel(
-            'One network is fitted to the first part of the analysis '
-            'window: a linear model plus a small network on what it '
-            'leaves. It is trained on one-step error, then tuned on the '
-            'error over a short run of its own predictions. Its local '
-            'models at each window then go through the same plots as the '
-            'sweep, in tabs marked NN.')
+            'One network is fitted to the analysis window: a linear model '
+            'plus a small network on what it leaves. It is trained on '
+            'one-step error, then tuned on the error over a short run of '
+            'its own predictions. Its local models at each window then go '
+            'through the same plots as the sweep, in tabs marked NN.')
         note.setWordWrap(True)
         lay.addWidget(note)
         f = QFormLayout()
+        self.kind = QComboBox()
+        self.kind.addItems(['Random: fit the first part, test on the rest',
+                            'Transient: fit the whole window'])
+        self.kind.setToolTip(
+            'A transient has no second part like the first to test on, so '
+            'all of it is fitted. The test shown is one free run from the '
+            'first samples to the end, and the errors are errors on fitted '
+            'data.')
+        self.free = QCheckBox('responses only (free decay, no input)')
+        self.free.setToolTip(
+            'The model predicts the next response from the past responses '
+            'alone. For a ringdown after an impact that was not measured. '
+            'The fit starts after the impact.')
+        self._random = (int(neighbors),
+                        max(int(eval_stride), int(neighbors) // 4, 1,
+                            int(np.ceil(n_samples / 2000))))
 
         def spin(val, lo, hi, tip):
             w = QSpinBox()
@@ -480,10 +496,17 @@ class NetworkDialog(QDialog):
                             'over for each local model. Starts at the '
                             'sweep\'s neighbors, which makes the two '
                             'comparable.')
-        stride = max(int(eval_stride), int(neighbors) // 4, 1)
-        stride = max(stride, int(np.ceil(n_samples / 2000)))
-        self.stride = spin(stride, 1, 1000000, 'Samples between local '
-                           'models.')
+        self.stride = spin(self._random[1], 1, 1000000, 'Samples between '
+                           'local models.')
+        self.skip = spin(10, 0, 100000, 'Responses only: samples left out '
+                         'after the excitation ends (or after the assumed '
+                         'impulse), so that the fit starts in the free '
+                         'decay. Raise it if the impact lasts longer.')
+        f.addRow('record', self.kind)
+        f.addRow('', self.free)
+        f.addRow('start after the impact by (samples)', self.skip)
+        self.skip.setEnabled(False)
+        self.free.toggled.connect(self.skip.setEnabled)
         f.addRow('lags', self.lags)
         f.addRow('tune over (steps)', self.steps)
         f.addRow('training epochs', self.epochs)
@@ -498,11 +521,33 @@ class NetworkDialog(QDialog):
         for w in (self.epochs, self.tune_epochs, self.steps, self.stride):
             w.valueChanged.connect(self._refresh)
         self.fit_pct.valueChanged.connect(self._refresh)
+        self.kind.currentIndexChanged.connect(self._kind_changed)
+        if not measured_input:
+            # the record has no excitation channel, so there is no choice
+            self.free.setChecked(True)
+            self.free.setEnabled(False)
+        if transient or not measured_input:
+            self.kind.setCurrentIndex(1)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText('Fit')
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self._refresh()
+
+    def _kind_changed(self, *_):
+        """A transient changes along its length, so its local models are
+        taken over short spans; a random record uses the sweep's."""
+        tr = self.kind.currentIndex() == 1
+        self.fit_pct.setEnabled(not tr)
+        self.fit_pct.setValue(100.0 if tr else 67.0)
+        if tr:
+            self.average.setValue(max(16, min(self._random[0],
+                                              self._n // 10)))
+            self.stride.setValue(max(1, self._n // 200))
+        else:
+            self.average.setValue(self._random[0])
+            self.stride.setValue(self._random[1])
         self._refresh()
 
     def _refresh(self, *_):
@@ -527,7 +572,10 @@ class NetworkDialog(QDialog):
                     tune_epochs=self.tune_epochs.value(),
                     fit_fraction=self.fit_pct.value() / 100.0,
                     average=self.average.value(),
-                    stride=self.stride.value())
+                    stride=self.stride.value(),
+                    transient=self.kind.currentIndex() == 1,
+                    response_only=self.free.isChecked(),
+                    skip=self.skip.value())
 
 
 # =============================================================================
@@ -1238,8 +1286,8 @@ class ParamPanel(QScrollArea):
                         f'columns cannot be responses.')
                 out_cols.append(col)
 
-        if not in_cols:
-            raise ValueError('No channel is marked as the excitation.')
+        # no excitation column is allowed: a record of responses only, for
+        # which the loader assumes an impulse just before the response
         if not out_cols:
             raise ValueError('No channel is marked as a response.')
         if time_col is None and not self._num_or_none('fs'):
@@ -1811,17 +1859,48 @@ class MainWindow(QMainWindow):
         lo = t[0] if p['t_start'] is None else p['t_start']
         hi = t[-1] if p['t_end'] is None else p['t_end']
         m = (t >= lo) & (t <= hi)
-        if m.sum() < 4096:
+        if m.sum() < 1000:
             QMessageBox.warning(
                 self, 'Window too short',
                 f'The analysis window holds {int(m.sum())} samples; the '
-                f'network needs several thousand at least.')
+                f'network needs a thousand at the very least, and several '
+                f'thousand to be trusted.')
             return
+        U_all = np.asarray(run.inputd, float).reshape(len(t), -1)
+        kind = self.params.w['signal_type'].currentText().lower()
+        if kind == 'auto':
+            kind = cva_record.classify(U_all[m], run.datout[m]).kind
+        measured = not (run.meta or {}).get('assumed_impulse', False)
         dlg = NetworkDialog(self, int(m.sum()), float(run.fs),
-                            p['neighbors'], p['eval_stride'])
+                            p['neighbors'], p['eval_stride'],
+                            transient=(kind == 'transient'),
+                            measured_input=measured)
         if dlg.exec() != QDialog.Accepted:
             return
         st = dlg.settings()
+        skip = st.pop('skip')
+        if st['response_only']:
+            # a model with no input cannot follow the impact itself: start
+            # after the last sample where the excitation is still acting
+            a = np.abs(U_all).max(axis=1)
+            acting = np.nonzero(m & (a > 0.01 * a[m].max()))[0] \
+                if a[m].max() > 0 else np.array([], int)
+            if acting.size:
+                if not st['transient'] and acting.size > 0.01 * m.sum():
+                    QMessageBox.warning(
+                        self, 'The excitation acts throughout',
+                        'A responses-only fit is for a free decay. This '
+                        'window has excitation all along it.')
+                    return
+                m = m & (np.arange(len(t)) > acting[-1] + skip)
+                self.append_log(
+                    f'  responses only: the fit starts at {t[m][0]:.4f} s, '
+                    f'after the excitation')
+            if m.sum() < 1000:
+                QMessageBox.warning(
+                    self, 'Window too short',
+                    f'Only {int(m.sum())} samples follow the excitation.')
+                return
         if st['average'] >= m.sum() // 2:
             QMessageBox.warning(
                 self, 'Averaging span too long',

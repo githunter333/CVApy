@@ -714,6 +714,39 @@ differ from the sweep's pages:
   in many windows (the lowest dead zone modes, for one) can then fall below
   the presence requirement and be missing from "NN Modal levels".
 
+Transients, and records of responses only. A transient has no second part
+like the first to test on, so the dialog's "Transient: fit the whole window"
+(chosen by itself when the record is a transient) fits all of it:
+
+- The network is chosen on short stretches held back all along the record,
+  not on its last tenth, which for a transient is the quiet tail.
+- The test shown on "NN Free run" is one run from the first samples to the
+  end on the model's own predictions, against the measurement. Every error
+  on that page is then an error on fitted data.
+- The local models are taken over short spans (a tenth of the window by
+  default), since a ringdown changes along its length. A frequency that
+  moves as the response dies away is the level dependence.
+
+"Responses only" fits a model with no input: the next response from the past
+responses alone, for a free decay after an impact that was not measured. The
+fit starts after the excitation, by the number of samples given ("start after
+the impact by", 10 by default; raise it if the impact lasts longer). In code,
+`fit_and_linearise(None, y, fs, transient=True, response_only=True)`.
+
+A record with no excitation column loads as it is: mark every data column
+Response. The loader then assumes a unit impulse one sample before the
+response begins (`cva_record.assumed_impulse`), shows it as the excitation,
+and the network dialog is set to responses only. A file with a single data
+column is taken to be such a record.
+
+On a simulated two-mass ringdown with a cubic spring (8 s at 1000 Hz), one
+free run over the whole record has error 0.09 for the single linear model and
+0.02 for the network, with the input or without it, and the second mode's
+local frequency falls 0.8 Hz as the response decays. At three times that
+impact the responses-only run diverges: with no input to correct it, a model
+that is slightly unstable has nothing to hold it over thousands of samples.
+Tested on simulations only, not yet on a measured impact.
+
 Load order: PyTorch and scikit-learn each bring an OpenMP library, and the
 process aborts in scikit-learn's clustering if PyTorch was loaded first.
 `cva_nn` loads scikit-learn first; do the same in any script that imports

@@ -52,6 +52,34 @@ def _torch():
     return torch
 
 
+def _inputs(u, n: int):
+    """The input as (n, n_in). None, or an array with no columns, is a
+    model with no input: the response alone, as in a free decay."""
+    if u is None:
+        return np.zeros((n, 0))
+    u = np.asarray(u, float)
+    if u.size == 0:
+        return np.zeros((n, 0))
+    return u.reshape(n, -1)
+
+
+def _held_out(n: int, holdout: str = 'end', blocks: int = 20):
+    """Which of n rows are kept back to choose the network by.
+
+    'end'    : the last tenth. Right for a stationary record.
+    'spread' : the last tenth of each of `blocks` equal stretches. For a
+               transient, whose end is the quiet tail and not a fair sample
+               of the record."""
+    val = np.zeros(n, bool)
+    if holdout == 'spread' and n >= 20 * blocks:
+        edges = np.linspace(0, n, blocks + 1).astype(int)
+        for a, b in zip(edges[:-1], edges[1:]):
+            val[b - max(1, (b - a) // 10):b] = True
+    else:
+        val[n - max(1, n // 10):] = True
+    return val
+
+
 def regressors(u, y, lags: int):
     """Regression arrays for one-step prediction.
 
@@ -59,8 +87,8 @@ def regressors(u, y, lags: int):
     [y(t), y(t-1), ..., y(t-lags+1), u(t+1), u(t), ..., u(t-lags+1)].
     Returns X (n, n_out*lags + n_in*(lags+1)), Y (n, n_out) and the sample
     index of each target."""
-    u = np.asarray(u, float).reshape(len(y), -1)
     y = np.asarray(y, float)
+    u = _inputs(u, len(y))
     N = len(y)
     tgt = np.arange(lags, N)
     cols = [y[tgt - 1 - k] for k in range(lags)]
@@ -81,6 +109,7 @@ class NarxModel:
     b: np.ndarray                 # (n_out,)
     net: object = None            # torch module or None
     history: list = None          # validation error by epoch
+    holdout: str = 'end'          # rows kept back to choose the network by
 
     # ------------------------------------------------------------------
     # fitting
@@ -89,7 +118,7 @@ class NarxModel:
     def fit(cls, u, y, fs: float, lags: int = 8, hidden: int = 128,
             layers: int = 3, epochs: int = 120, lr: float = 2e-3,
             batch: int = 1024, seed: int = 0, verbose: bool = False,
-            steps: int = 1, tune_epochs: int = 30):
+            steps: int = 1, tune_epochs: int = 30, holdout: str = 'end'):
         """
         u, y    : training input (N,) or (N, n_in) and responses (N, n_out).
         lags    : response samples the model sees. The local linear model
@@ -99,11 +128,16 @@ class NarxModel:
         steps   : 1 trains on one-step prediction only. More than 1 follows
                   that with `tune`, which minimises the error over that many
                   steps run on the model's own predictions.
+        holdout : which samples are kept back to choose the network by:
+                  'end' (the last tenth) or 'spread' (short stretches all
+                  along the record, for a transient). See _held_out.
+
+        u may be None for a model with no input (a free decay).
         """
         X, Y, _ = regressors(u, y, lags)
         y = np.asarray(y, float)
         n_out = y.shape[1]
-        n_in = np.asarray(u).reshape(len(y), -1).shape[1]
+        n_in = _inputs(u, len(y)).shape[1]
         xm, xs = X.mean(0), X.std(0) + 1e-300
         ys = Y.std(0) + 1e-300
         Xs, Ys = (X - xm) / xs, Y / ys
@@ -112,7 +146,7 @@ class NarxModel:
         coef = np.linalg.lstsq(G, Ys, rcond=None)[0]
         m = cls(fs=fs, lags=lags, n_out=n_out, n_in=n_in, x_mean=xm,
                 x_std=xs, y_std=ys, A=coef[:-1].T.copy(), b=coef[-1].copy(),
-                history=[])
+                history=[], holdout=holdout)
         if hidden <= 0:
             return m
 
@@ -135,14 +169,14 @@ class NarxModel:
         R = Ys - (Xs @ m.A.T + m.b)
         m._r_std = R.std(0) + 1e-300
         n = len(Xs)
-        n_val = max(1, n // 10)                 # last tenth for validation
-        tr = slice(0, n - n_val)
+        held = _held_out(n, holdout)            # kept back for validation
+        vi = torch.from_numpy(np.flatnonzero(held))
         Xt = torch.from_numpy(Xs)
         Rt = torch.from_numpy(R / m._r_std)
         opt = torch.optim.Adam(net.parameters(), lr=lr)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)
         best, best_state = np.inf, None
-        idx_all = np.arange(n - n_val)
+        idx_all = np.flatnonzero(~held)
         rng = np.random.default_rng(seed)
         for ep in range(epochs):
             net.train()
@@ -156,8 +190,7 @@ class NarxModel:
             sched.step()
             net.eval()
             with torch.no_grad():
-                v = float(((net(Xt[n - n_val:]) - Rt[n - n_val:]) ** 2
-                           ).mean())
+                v = float(((net(Xt[vi]) - Rt[vi]) ** 2).mean())
             m.history.append(v)
             if v < best:
                 best = v
@@ -193,7 +226,8 @@ class NarxModel:
         the step size divided by `retry`.
 
         The network kept is the one with the lowest error over `steps` on
-        the last tenth of the record, the starting network included, so
+        the held-out part of the record (see _held_out), the starting
+        network included, so
         the result is never worse than the start by that measure.
         Returns that error before and after."""
         if self.net is None:
@@ -202,15 +236,20 @@ class NarxModel:
         L, net = self.lags, self.net
         y = np.asarray(y, float)
         yt = torch.from_numpy(y)
-        ut = torch.from_numpy(np.asarray(u, float).reshape(len(y), -1))
+        ut = torch.from_numpy(_inputs(u, len(y)))
         # error as a share of each channel's response, the measure the free
         # run is judged by. (Scaling by the one-step remainder instead put
         # nearly all the weight on the channels the linear part fits best.)
         scale = torch.from_numpy(self.y_std)
         tgt = np.arange(L, len(y) - steps + 1)
-        n_val = max(1, len(tgt) // 10)
-        val = torch.from_numpy(tgt[-n_val:])
-        idx_all = tgt[:-n_val - steps].copy()
+        held = _held_out(len(tgt), self.holdout)
+        val = torch.from_numpy(tgt[held])
+        # a training run must not reach into a held-out stretch
+        near = held.copy()
+        vpos = np.flatnonzero(held)
+        for s in range(1, steps + 1):
+            near[np.maximum(vpos - s, 0)] = True
+        idx_all = tgt[~near].copy()
 
         def run_loss(t0, k):
             hist = [yt[t0 - 1 - i] for i in range(L)]
@@ -325,7 +364,7 @@ class NarxModel:
         """
         L = self.lags
         y = np.asarray(y, float)
-        u2 = np.asarray(u, float).reshape(len(y), -1)
+        u2 = _inputs(u, len(y))
         starts = np.asarray(starts)
         hist = [y[starts - 1 - k] for k in range(L)]
         out = np.empty((len(starts), steps, self.n_out))
@@ -362,7 +401,7 @@ class NarxModel:
         the given target samples: (n, n_out, n_out*lags), physical units."""
         L, n_out = self.lags, self.n_out
         y = np.asarray(y, float)
-        u2 = np.asarray(u, float).reshape(len(y), -1)
+        u2 = _inputs(u, len(y))
         at = np.asarray(at)
         X = np.hstack([y[at - 1 - k] for k in range(L)]
                       + [u2[at - k] for k in range(L + 1)])

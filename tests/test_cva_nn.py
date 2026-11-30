@@ -121,3 +121,51 @@ def test_tuning_that_gains_nothing_keeps_the_network():
     lin = NarxModel.fit(u, y, FS, lags=3, hidden=0)
     with pytest.raises(ValueError):
         lin.tune(u, y, 4)
+
+
+def test_a_model_with_no_input_fits_a_free_decay():
+    # ring the linear system with a short pulse, then leave it alone
+    u, y = _simulate(3000)
+    u2 = np.zeros(3000)
+    u2[5:8] = 1e6
+    _, y2 = _ring(u2)
+    y2 = y2[20:]                                # after the pulse
+    for no_input in (None, np.zeros((len(y2), 0))):
+        lin = NarxModel.fit(no_input, y2, FS, lags=3, hidden=0)
+        assert lin.n_in == 0 and lin.A.shape == (2, 6)
+        assert lin.one_step_error(no_input, y2).max() < 1e-3
+        # one run from the first samples to the end follows the decay
+        run = lin.free_run(no_input, y2, [3], len(y2) - 3)[0]
+        assert np.abs(run - y2[3:]).max() < 0.05 * np.abs(y2).max()
+    net = NarxModel.fit(None, y2, FS, lags=3, hidden=16, layers=1, epochs=3,
+                        steps=3, tune_epochs=2, holdout='spread')
+    assert net.local_slopes(None, y2, [50, 500]).shape == (2, 2, 6)
+
+
+def test_held_out_rows_are_spread_along_a_transient():
+    from cva_nn import _held_out
+    end, spread = _held_out(2000), _held_out(2000, 'spread')
+    assert end.sum() == spread.sum() == 200
+    assert end[-200:].all() and not end[:-200].any()
+    # some of every tenth of the record is held out, not just its end
+    assert all(spread[i:i + 200].any() for i in range(0, 2000, 200))
+
+
+def _ring(u):
+    """_simulate's linear system driven by a given force."""
+    k1, k2, c = (2 * np.pi * 60) ** 2, (2 * np.pi * 90) ** 2, 8.0
+    dt, sub = 1 / FS, 20
+    x, v = np.zeros(2), np.zeros(2)
+    y = np.empty((len(u), 2))
+
+    def acc(x, v, f):
+        d = x[1] - x[0]
+        return np.array([f - k1 * x[0] - c * v[0] + k2 * d + c * (v[1] - v[0]),
+                         -k2 * d - c * (v[1] - v[0])])
+    for i in range(len(u)):
+        for _ in range(sub):
+            a = acc(x, v, u[i])
+            v = v + a * dt / sub
+            x = x + v * dt / sub
+        y[i] = acc(x, v, u[i])
+    return u, y

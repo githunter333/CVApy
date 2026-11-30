@@ -50,7 +50,8 @@ from cva_run import CVAConfig, CVARun, CVAWindowResult
 DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 layers=3, fit_fraction=2 / 3, stride=250, average=960,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
-                n_traces=40, seed=0)
+                n_traces=40, seed=0, transient=False, response_only=False,
+                whole_max=20000)
 
 
 # =============================================================================
@@ -61,30 +62,51 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     """Fit the network to the first part of the record, tune it over a short
     run, and linearise it at the sweep's window positions.
 
+    transient     : a transient has no second part like the first to test
+                    on, so the whole record is fitted. The network is chosen
+                    on short stretches held back all along the record, and
+                    the test shown is one free run from the first samples to
+                    the end. The errors are then errors on fitted data.
+    response_only : the model has no input: the next response from the past
+                    responses alone. For a free decay after an impact that
+                    was not measured; the record must start after the
+                    impact. u is then used for nothing.
+
     Returns a dict of plain arrays (what NetworkRun.from_result needs)."""
     from cva_nn import NarxModel            # loads scikit-learn, then PyTorch
     s = {**DEFAULTS, **settings}
     L, steps = int(s['lags']), int(s['steps'])
     y = np.asarray(y, float)
-    u = np.asarray(u, float).reshape(len(y), -1)
+    transient = bool(s['transient'])
+    free = bool(s['response_only'])
     N = len(y)
-    ntr = int(np.clip(round(s['fit_fraction'] * N), 20 * L, N))
+    # no input columns is a model of the response alone
+    u = (np.zeros((N, 0)) if free
+         else np.asarray(u, float).reshape(N, -1))
+    ntr = N if transient else int(np.clip(round(s['fit_fraction'] * N),
+                                          20 * L, N))
+    holdout = 'spread' if transient else 'end'
     say = print if verbose else (lambda *a, **k: None)
 
-    say(f'Network fit: {N} samples, {y.shape[1]} responses, {u.shape[1]} '
-        f'input(s); fitted on the first {ntr / fs:.1f} s', flush=True)
+    say(f'Network fit: {N} samples, {y.shape[1]} responses, '
+        + ('no input (responses only)' if free
+           else f'{u.shape[1]} input(s)')
+        + ('; fitted on the whole record (transient)' if ntr == N
+           else f'; fitted on the first {ntr / fs:.1f} s'), flush=True)
     lin = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=L, hidden=0)
     say('  training on one-step error ...', flush=True)
     net = NarxModel.fit(u[:ntr], y[:ntr], fs, lags=L, hidden=int(s['hidden']),
                         layers=int(s['layers']), epochs=int(s['epochs']),
-                        seed=int(s['seed']), verbose=verbose)
+                        seed=int(s['seed']), verbose=verbose,
+                        holdout=holdout)
 
     # the part the models have not seen, or the whole record if all was used
     lo = ntr if N - ntr > 4 * max(s['horizons']) else 0
     ut, yt = u[lo:], y[lo:]
     H = [int(h) for h in s['horizons'] if h < len(yt) // 4]
     res = dict(lags=L, steps=steps, fs=float(fs), n_fit=ntr, test_from=lo,
-               horizons=np.array(H))
+               horizons=np.array(H), transient=int(transient),
+               response_only=int(free))
     res['one_lin'] = lin.one_step_error(ut, yt)
     res['one_one'] = net.one_step_error(ut, yt)
     res['err_lin'] = lin.free_run_error(ut, yt, H)[0]
@@ -107,6 +129,19 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     res['trace_net'] = net.free_run(ut, yt, starts, K)
     res['trace_lin'] = lin.free_run(ut, yt, starts, K)
 
+    if transient:
+        # the test a transient allows: one run from the first samples to the
+        # end on the model's own predictions
+        n_run = int(min(N - L, s['whole_max']))
+        say(f'  one free run of {n_run} samples from the start ...',
+            flush=True)
+        scale = y[L:L + n_run].std(0) + 1e-300
+        for key, m in (('whole_net', net), ('whole_lin', lin)):
+            w = m.free_run(u, y, [L], n_run)[0]
+            res[key] = w
+            res[key + '_err'] = float(np.sqrt(np.mean(
+                ((w - y[L:L + n_run]) / scale) ** 2)))
+
     # local models at the sweep's window positions: window kw holds samples
     # kw .. kw+L-1 and its model predicts sample kw+L
     stride, average = int(s['stride']), int(s['average'])
@@ -128,6 +163,9 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
                       ('network, one step', 'err_one'),
                       (f'tuned over {steps} steps', 'err_net')):
         say('    ' + f'{name:>22}' + ''.join(f'{v:>9.4f}' for v in res[key]))
+    if transient:
+        say(f"  one free run over the whole record: linear model "
+            f"{res['whole_lin_err']:.4f}, network {res['whole_net_err']:.4f}")
     say('Network fit done.', flush=True)
     return res, net
 
@@ -258,8 +296,13 @@ class NetworkRun(CVARun):
         how = (f'tuned over runs of {steps} steps' if steps > 1
                and r['tuned'][1] < r['tuned'][0]
                else 'trained on one-step error')
-        return (f"neural network, {int(r['lags'])} lags, {how}; fitted on "
-                f"the first {int(r['n_fit']) / self.fs:.1f} s")
+        free = bool(int(r.get('response_only', 0)))
+        if int(r.get('transient', 0)):
+            where = 'fitted on the whole window (transient)'
+        else:
+            where = f"fitted on the first {int(r['n_fit']) / self.fs:.1f} s"
+        return (f"neural network, {int(r['lags'])} lags, {how}; {where}"
+                + ('; responses only, no input' if free else ''))
 
     def plot_iterated_prediction(self, channel=0, iter_K=10, iter_stride=100,
                                  reanchor=True, save_path=None, dpi=150):
@@ -295,9 +338,15 @@ class NetworkRun(CVARun):
         ax.grid(True, which='both', alpha=0.3)
         ax.legend(fontsize=8)
 
+        t = self.time
+        if 'whole_net' in r:
+            self._plot_whole_run(axes[1:], c)
+            fig.tight_layout()
+            if save_path:
+                fig.savefig(save_path, dpi=dpi)
+            return fig
         starts = np.asarray(r['trace_starts'])
         K = r['trace_net'].shape[1]
-        t = self.time
         for ax, n_show, title in (
                 (axes[1], len(starts), 'every run'),
                 (axes[2], 3, 'the first three runs, enlarged')):
@@ -327,6 +376,37 @@ class NetworkRun(CVARun):
         if save_path:
             fig.savefig(save_path, dpi=dpi)
         return fig
+
+
+    def _plot_whole_run(self, axes, c):
+        """A transient: one free run from the first samples to the end."""
+        r, t, L = self.nn, self.time, int(self.nn['lags'])
+        n = len(r['whole_net'])
+        tt, meas = t[L:L + n], self.datout[L:L + n, c]
+        drive = ('no input: the response history at the start is all the '
+                 'model is given' if int(r.get('response_only', 0))
+                 else 'driven by the measured input')
+        short = max(min(n, 20 * L), n // 10)
+        for ax, m, title in (
+                (axes[0], n, f'One free run from the start to the end, '
+                             f'{n} samples ({drive})'),
+                (axes[1], short, 'The start of that run, enlarged')):
+            ax.plot(tt[:m], meas[:m], color='tab:blue', lw=0.8,
+                    label='measured')
+            ax.plot(tt[:m], r['whole_lin'][:m, c], color='k', lw=0.8,
+                    ls='--', label=f"single linear model, free run "
+                    f"(error {float(r['whole_lin_err']):.3f})")
+            ax.plot(tt[:m], r['whole_net'][:m, c], color='tab:red', lw=1.0,
+                    label=f"network, free run "
+                    f"(error {float(r['whole_net_err']):.3f})")
+            lim = 1.3 * np.abs(meas[:m]).max()
+            ax.set_ylim(-lim, lim)        # a run that diverges stays readable
+            ax.set_ylabel(self.out_names[c])
+            ax.set_title(title + '. Errors: rms error / rms response, all '
+                         'channels, whole run', fontsize=10, loc='left')
+            ax.grid(True, alpha=0.3)
+            ax.legend(fontsize=8, loc='upper right')
+        axes[1].set_xlabel('time, s')
 
 
 if __name__ == '__main__':

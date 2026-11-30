@@ -393,6 +393,27 @@ def classify(inputd: np.ndarray, datout: Optional[np.ndarray] = None
                       reason='excitation is near-stationary')
 
 
+def assumed_impulse(datout: np.ndarray, onset_frac: float = 0.05
+                    ) -> np.ndarray:
+    """The excitation assumed for a record of responses only: a unit
+    impulse one sample before the response begins, (N, 1).
+
+    The response begins where any channel first moves from its resting
+    level by onset_frac of its largest movement. The resting level is the
+    mean of the first hundredth of the record. A record that starts in the
+    ringdown has no resting stretch, and gets its impulse within the first
+    few samples."""
+    y = np.asarray(datout, dtype=float)
+    y = np.abs(y - y[:max(3, len(y) // 100)].mean(axis=0))
+    peak = y.max(axis=0)
+    peak[peak == 0] = np.inf
+    over = np.nonzero((y >= onset_frac * peak).any(axis=1))[0]
+    onset = int(over[0]) if over.size else 0
+    u = np.zeros((len(y), 1))
+    u[max(onset - 1, 0), 0] = 1.0
+    return u
+
+
 def suggest_window(time: np.ndarray, inputd: np.ndarray,
                    datout: Optional[np.ndarray] = None,
                    kind: Optional[str] = None,
@@ -525,10 +546,13 @@ def default_spec(info: RecordInfo, fs: Optional[float] = None,
 
     if out_info is None:                       # one combined file
         data = [c for c in range(info.n_col) if c != info.time_col]
+        # a single data column can only be a response: a record of
+        # responses only, loaded with an assumed impulse
+        one = len(data) == 1
         return RecordSpec(input_path=info.path,
                           time_col=info.time_col,
-                          in_cols=data[:1],
-                          out_cols=data[1:],
+                          in_cols=[] if one else data[:1],
+                          out_cols=data if one else data[1:],
                           fs=fs if fs else info.fs)
 
     return RecordSpec(input_path=in_info.path,
@@ -591,9 +615,14 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
             f'{"s" if in_info.n_data_col != 1 else ""} and no in/out sibling '
             f'on disk, so there is nothing to use as a response. CVA needs '
             f'an excitation and at least one response channel.')
+    # No excitation column: a record of responses only. The excitation is
+    # then taken to be an impulse just before the response begins.
+    assumed = not spec.in_cols
     for label, cols, arr in (('input', spec.in_cols, a_in),
                              ('response', spec.out_cols, a_out)):
         if not cols:
+            if label == 'input':
+                continue
             raise ValueError(f'No {label} columns selected.')
         bad = [c for c in cols if c >= arr.shape[1]]
         if bad:
@@ -601,8 +630,11 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
                 f'{label} column{"s" if len(bad) > 1 else ""} {bad} '
                 f'out of range — the file has {arr.shape[1]}.')
 
-    inputd = a_in[:, spec.in_cols].astype(float)
     datout = a_out[:, spec.out_cols].astype(float)
+    if assumed:
+        inputd = np.zeros((len(datout), 1))     # placed after decimation
+    else:
+        inputd = a_in[:, spec.in_cols].astype(float)
     t_col = (a_in[:, spec.time_col].astype(float)
              if spec.time_col is not None else None)
 
@@ -657,6 +689,11 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
 
     n = min(len(inputd), len(datout))
     inputd, datout = inputd[:n], datout[:n]
+    if assumed:
+        inputd = assumed_impulse(datout)
+        say(f'  No excitation channel: an impulse is assumed at sample '
+            f'{int(np.argmax(inputd[:, 0]))}, just before the response '
+            f'begins')
 
     # ---- time vector ------------------------------------------------
     if t_col is not None:
@@ -685,6 +722,8 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
     in_names = [in_info.channel_names()[c] for c in spec.in_cols]
     out_names = [out_info.channel_names()[c] for c in spec.out_cols]
     in_units = [in_info.channel_units()[c] for c in spec.in_cols]
+    if assumed:
+        in_names, in_units = ['assumed impulse'], ['']
     out_units = [out_info.channel_units()[c] for c in spec.out_cols]
 
     meta = dict(
@@ -692,6 +731,7 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
         response_path=str(spec.response_path) if spec.paired else '',
         time_col=-1 if spec.time_col is None else int(spec.time_col),
         in_cols=list(spec.in_cols), out_cols=list(spec.out_cols),
+        assumed_impulse=bool(assumed),
         fs=float(fs), fs_raw=float(fs_raw),
         decimate=int(q), align_decimate=int(align_q),
         t_start=float(time[0]), t_end=float(time[-1]),

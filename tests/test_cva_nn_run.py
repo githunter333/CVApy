@@ -89,3 +89,59 @@ def test_the_fit_runs_in_a_separate_process():
     with pytest.raises(InterruptedError):
         fit_in_subprocess(u, y, FS, on_line=lambda ln: None,
                           stop=lambda: True, **SETTINGS)
+
+
+def test_transient_is_fitted_whole_and_tested_by_one_free_run():
+    from test_cva_nn import _ring
+    u = np.zeros(4000)
+    u[5:8] = 1e6
+    _, y = _ring(u)
+    for free in (False, True):
+        uu, yy = (u, y) if not free else (u[20:], y[20:])
+        res, _ = fit_and_linearise(uu, yy, FS, verbose=False, transient=True,
+                                   response_only=free,
+                                   **{**SETTINGS, 'stride': 100,
+                                      'average': 300})
+        N = len(yy)
+        assert int(res['n_fit']) == N and int(res['test_from']) == 0
+        assert int(res['transient']) == 1 and int(res['response_only']) == free
+        assert res['whole_lin'].shape == (N - 3, 2)
+        # a linear system: the linear model follows the whole decay, and the
+        # network must not spoil it
+        assert res['whole_lin_err'] < 0.02
+        assert res['whole_net_err'] < 0.2
+        run = NetworkRun.from_result(res, np.arange(N) / FS, uu, yy, FS,
+                                     base_cfg=CVAConfig(freq_max=FS / 2),
+                                     verbose=False)
+        said = run.describe()
+        assert 'whole window' in said
+        assert ('responses only' in said) == free
+        assert isinstance(run.plot_iterated_prediction(dpi=50), Figure)
+
+
+def test_record_of_responses_only_gets_an_assumed_impulse(tmp_path):
+    import cva_record
+    y = np.zeros((600, 2))
+    t = np.arange(600) / FS
+    y[100:] = np.exp(-5 * t[:500])[:, None] * np.sin(
+        2 * np.pi * 40 * t[:500])[:, None] * [1.0, -0.5]
+    y[100:] += 0.3 * np.exp(-5 * t[:500])[:, None]      # starts with a jump
+    u = cva_record.assumed_impulse(y)
+    assert u.shape == (600, 1) and u.sum() == 1 and u[99, 0] == 1
+    # a record that starts in the ringdown: impulse at the first sample
+    assert np.argmax(cva_record.assumed_impulse(y[100:])[:, 0]) < 5
+
+    path = tmp_path / 'ringdown.txt'
+    np.savetxt(path, np.column_stack([t, y]), header='time a b', comments='')
+    info = cva_record.sniff_record(path)
+    spec = cva_record.default_spec(info)
+    spec.in_cols, spec.out_cols = [], [c for c in range(info.n_col)
+                                       if c != info.time_col]
+    time, inputd, datout, meta = cva_record.load_signals(spec)
+    assert meta['assumed_impulse'] and meta['in_names'] == ['assumed impulse']
+    assert datout.shape == (600, 2) and int(np.argmax(inputd[:, 0])) == 99
+    # a file with one data column can only be a response
+    np.savetxt(path, np.column_stack([t, y[:, 0]]), header='time a',
+               comments='')
+    one = cva_record.default_spec(cva_record.sniff_record(path))
+    assert one.in_cols == [] and len(one.out_cols) == 1
