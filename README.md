@@ -17,11 +17,17 @@ conda activate cvapy
 To recreate it from scratch:
 
 ```bash
-conda create -y -n cvapy -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6
+conda create -y -n cvapy -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6 pytorch
 ```
 
 Verified with Python 3.13.18, numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1,
-h5py 3.16.0, matplotlib 3.11.2, joblib 1.6.0, PySide6 6.11.3.
+h5py 3.16.0, matplotlib 3.11.2, joblib 1.6.0, PySide6 6.11.3, PyTorch 2.15.0.
+
+PyTorch is needed only for the neural network fit. Take it from conda-forge
+as above (to add it to an existing environment:
+`conda install -n cvapy -c conda-forge pytorch`). Do not `pip install torch`
+into this environment: the pip build brings its own OpenMP library and
+`import torch` then aborts.
 
 ### Setting up on another computer
 
@@ -633,7 +639,7 @@ python -m pytest tests -q
 `A` is the least squares linear model and `net` is a small network (three tanh
 layers of 128) trained on what the linear model leaves. Training minimises the
 one-step error, and `tune` (or `fit(..., steps=10)`) then continues it on the
-error over a short run of the model's own predictions. It needs PyTorch (`pip install torch`); nothing else in the
+error over a short run of the model's own predictions. It needs PyTorch (see *Environment*); nothing else in the
 package does.
 
 Local modes come from the fitted model afterwards. The slopes of the model
