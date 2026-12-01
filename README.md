@@ -774,6 +774,18 @@ where no single setting gave both. In code, `fit_pair(u, y, fs, lags=3, slow_dec
 slow_lags=16)` returns both results and both models, and
 `decimated(time, u, y, 4)` is the record the second belongs to.
 
+With a measured input the second model is given the input a few decimated
+samples ahead (`slow_lead`, half its lags unless set). Samples that have been
+low-pass filtered and thinned are related differently from the original ones:
+the response at one sample depends on the input a few samples either side of
+it. A model allowed only past input makes up for that with a pole outside the
+unit circle, and its free run diverges; this happens on a simulated linear
+system with random or pulse input as much as on test data. With the lead, the
+second model's free run of a whole dumbbell ringdown, driven by the measured
+hammer force, has error 0.09 to 0.33 for the linear part. A second model with
+few lags (8 or fewer) and an input can still be unstable; the free-run error
+on its page shows it. Responses-only fits are not affected.
+
 On a simulated two-mass ringdown with a cubic spring (8 s at 1000 Hz), one
 free run over the whole record has error 0.09 for the single linear model and
 0.02 for the network, with the input or without it, and the second mode's

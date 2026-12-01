@@ -448,7 +448,8 @@ class NetworkWorker(QObject):
             if res_slow is not None:
                 q = int(res_slow['decimate'])
                 td, ud, yd = decimated(time, inputd, datout, q,
-                                       int(res_slow['trim']))
+                                       int(res_slow['trim']),
+                                       int(res_slow['lead']))
                 slow = self._stages(res_slow, td, ud, yd, fs / q,
                                     'Network, slow model', 93)
             self.status = (100, 'Complete')
@@ -557,7 +558,10 @@ class NetworkDialog(QDialog):
             'lags (about 3): it follows the fast mode and how that mode '
             'moves within the slow cycle. The second model is the same fit '
             'on a decimated copy and gives the slow mode, its drift and '
-            'its harmonics. Its pages are in tabs marked NN slow.')
+            'its harmonics. Its pages are in tabs marked NN slow. With a '
+            'measured input it is given the input half its lags ahead, '
+            'which a model of filtered and thinned samples needs to be '
+            'stable.')
         self.slow_q = spin(4, 2, 512, 'Decimation of the copy. Aim for '
                            'about 12 samples per cycle of the slow mode.')
         self.slow_lags = spin(16, 2, 64, 'Lags of the second model. About '

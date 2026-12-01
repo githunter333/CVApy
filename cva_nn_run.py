@@ -51,7 +51,8 @@ DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 layers=3, fit_fraction=2 / 3, stride=250, average=960,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
                 n_traces=40, seed=0, transient=False, response_only=False,
-                whole_max=20000, far_lags=(), slow_decimate=0, slow_lags=16)
+                whole_max=20000, far_lags=(), slow_decimate=0, slow_lags=16,
+                slow_lead=None)
 
 # a pair of models: the second is fitted to a decimated copy of the record
 SLOW = 'slow__'                 # prefix of the second model's result arrays
@@ -202,11 +203,15 @@ def _factors(q):
     return out
 
 
-def decimated(time, u, y, q, trim=PAIR_TRIM):
+def decimated(time, u, y, q, trim=PAIR_TRIM, lead=0):
     """The record at 1/q of its sample rate: low-pass filtered with no
     phase shift, in stages, and every q-th sample kept. The filter is not
     right within a few samples of each end, so `trim` decimated samples are
-    dropped there. Returns time, u, y."""
+    dropped there. Returns time, u, y.
+
+    lead : the input is returned this many decimated samples ahead of the
+           time and the response beside it (see slow_lead in fit_pair), and
+           the record is that much shorter."""
     from scipy.signal import decimate
     q = int(q)
     y = np.asarray(y, float)
@@ -220,7 +225,20 @@ def decimated(time, u, y, q, trim=PAIR_TRIM):
         return x
     t = np.asarray(time, float)[::q]
     keep = slice(trim, len(t) - trim)
-    return t[keep], dec(u)[keep], dec(y)[keep]
+    t, u, y = t[keep], dec(u)[keep], dec(y)[keep]
+    lead = int(lead)
+    return (t[:-lead], u[lead:], y[:-lead]) if lead > 0 else (t, u, y)
+
+
+def slow_lead(settings):
+    """How far ahead the second model of a pair sees the input, in
+    decimated samples: none without an input, else slow_lead, or half the
+    second model's lags if that is not given."""
+    s = {**DEFAULTS, **settings}
+    if s['response_only']:
+        return 0
+    lead = s['slow_lead']
+    return int(s['slow_lags']) // 2 if lead is None else int(lead)
 
 
 def slow_settings(settings):
@@ -247,26 +265,36 @@ def fit_pair(u, y, fs, verbose=True, **settings):
     drift and its harmonics, and cannot see anything above its own half
     sample rate. The two are read together.
 
+    slow_lead : with a measured input, the second model is given the input
+    this many decimated samples ahead (default: half of slow_lags). Between
+    samples that were low-pass filtered and thinned, the response at one
+    sample depends on the input a few samples either side of it, not only
+    on the past. A model that sees only past input makes up for that with a
+    pole outside the unit circle, and its free run diverges, on a linear
+    system as much as any. Ignored for responses only.
+
     Returns res, net, res_slow, net_slow. res_slow['decimate'] is the
-    factor; its record is decimated(time, u, y, factor)."""
+    factor and res_slow['lead'] the lead; its record is
+    decimated(time, u, y, factor, lead=lead)."""
     q = int({**DEFAULTS, **settings}['slow_decimate'])
     if q < 2:
         raise ValueError('fit_pair needs slow_decimate of 2 or more')
     y = np.asarray(y, float)
     free = bool({**DEFAULTS, **settings}['response_only'])
     uu = np.zeros((len(y), 0)) if free or u is None else u
-    _, ud, yd = decimated(np.arange(len(y)), uu, y, q)
+    lead = slow_lead(settings)
+    _, ud, yd = decimated(np.arange(len(y)), uu, y, q, lead=lead)
     if len(yd) < 500:
         raise ValueError(f'Decimated by {q}, the record has {len(yd)} '
                          f'samples; the slow model needs 500 at least.')
     say = print if verbose else (lambda *a, **k: None)
     say('Pair of models, first: the record as it is', flush=True)
     res, net = fit_and_linearise(u, y, fs, verbose=verbose, **settings)
-    say(f'Pair of models, second: decimated by {q} to {fs / q:g} Hz',
-        flush=True)
+    say(f'Pair of models, second: decimated by {q} to {fs / q:g} Hz'
+        + (f', input seen {lead} samples ahead' if lead else ''), flush=True)
     res_s, net_s = fit_and_linearise(ud, yd, fs / q, verbose=verbose,
                                      **slow_settings(settings))
-    res_s['decimate'], res_s['trim'] = q, PAIR_TRIM
+    res_s['decimate'], res_s['trim'], res_s['lead'] = q, PAIR_TRIM, lead
     return res, net, res_s, net_s
 
 
@@ -428,7 +456,9 @@ class NetworkRun(CVARun):
         return (f"neural network, {lags}, {how}; {where}"
                 + ('; responses only, no input' if free else '')
                 + (f'; slow model of a pair, on a copy decimated by {q} '
-                   f'to {self.fs:g} Hz' if q > 1 else ''))
+                   f'to {self.fs:g} Hz' if q > 1 else '')
+                + (f", input seen {int(r['lead'])} samples ahead"
+                   if q > 1 and int(r.get('lead', 0)) else ''))
 
     def plot_iterated_prediction(self, channel=0, iter_K=10, iter_stride=100,
                                  reanchor=True, save_path=None, dpi=150):

@@ -194,6 +194,34 @@ def test_a_pair_is_a_second_model_on_a_decimated_copy():
     assert split_pair(res)[1] is None
 
 
+def test_the_slow_model_of_a_pair_sees_a_measured_input_ahead():
+    from cva_nn_run import decimated, fit_pair
+    u, y = _simulate(8000)
+    kw = dict(slow_decimate=2, slow_lags=8,
+              **{**SETTINGS, 'epochs': 2, 'tune_epochs': 1})
+    _, _, slow, _ = fit_pair(u, y, FS, verbose=False, **kw)
+    # half the slow model's lags unless set
+    assert int(slow['lead']) == 4
+    t = np.arange(len(y)) / FS
+    td, ud, yd = decimated(t, u, y, 2, lead=4)
+    plain = decimated(t, u, y, 2)
+    assert np.allclose(ud, plain[1][4:]) and np.allclose(yd, plain[2][:-4])
+    assert np.allclose(td, plain[0][:-4])
+    # a linear system: with the lead the linear model runs free on it
+    assert slow['err_lin'][-1] < 0.2
+    run = NetworkRun.from_result(slow, td, ud, yd, FS / 2,
+                                 base_cfg=CVAConfig(freq_max=FS / 4),
+                                 verbose=False)
+    assert 'input seen 4 samples ahead' in run.describe()
+    # without it the model of the decimated samples is unstable
+    _, _, bad, _ = fit_pair(u, y, FS, verbose=False, slow_lead=0, **kw)
+    assert int(bad['lead']) == 0 and bad['err_lin'][-1] > 10
+    # a responses-only pair has no input to lead
+    _, _, free, _ = fit_pair(None, y, FS, verbose=False, response_only=True,
+                             **kw)
+    assert int(free['lead']) == 0
+
+
 def test_record_of_responses_only_gets_an_assumed_impulse(tmp_path):
     import cva_record
     y = np.zeros((600, 2))
