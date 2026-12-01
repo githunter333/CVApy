@@ -63,6 +63,41 @@ def _inputs(u, n: int):
     return u.reshape(n, -1)
 
 
+def _level_weight(y, weight, span: int = 0):
+    """A weight for each sample of the record, or None for equal weights.
+
+    'level' : one over the local rms level (the responses scaled to unit
+              rms, squared, averaged over the channels and over `span`
+              samples; span 0 is a fortieth of the record). The error then
+              counts as a share of the level at that time, so the quiet
+              tail of a decay weighs as much as its loud start. A floor of
+              2% of the highest level keeps a tail of pure noise from
+              taking over.
+    an array: used as given, one value per sample.
+
+    The weights are scaled to a mean square of one."""
+    if weight is None:
+        return None
+    y = np.asarray(y, float)
+    if isinstance(weight, str):
+        if weight != 'level':
+            raise ValueError(f"weight must be None, 'level' or an array, "
+                             f"not {weight!r}")
+        span = int(span) or max(16, len(y) // 40)
+        z2 = ((y / (y.std(0) + 1e-300)) ** 2).mean(1)
+        c = np.concatenate([[0.0], np.cumsum(z2)])
+        i = np.arange(len(y))
+        a, b = np.clip(i - span // 2, 0, None), np.clip(i + span // 2 + 1,
+                                                        None, len(y))
+        e = np.sqrt((c[b] - c[a]) / (b - a))
+        w = 1.0 / (e + 0.02 * e.max() + 1e-300)
+    else:
+        w = np.asarray(weight, float).ravel()
+        if len(w) != len(y):
+            raise ValueError('one weight per sample is needed')
+    return w / np.sqrt(np.mean(w ** 2))
+
+
 def _held_out(n: int, holdout: str = 'end', blocks: int = 20):
     """Which of n rows are kept back to choose the network by.
 
@@ -128,6 +163,8 @@ class NarxModel:
     history: list = None          # validation error by epoch
     holdout: str = 'end'          # rows kept back to choose the network by
     delays: tuple = None          # samples back the model sees; None = 1..lags
+    weight: object = None         # None, 'level' or per-sample (see fit)
+    weight_span: int = 0
 
     @property
     def taps(self):
@@ -147,7 +184,7 @@ class NarxModel:
             layers: int = 3, epochs: int = 120, lr: float = 2e-3,
             batch: int = 1024, seed: int = 0, verbose: bool = False,
             steps: int = 1, tune_epochs: int = 30, holdout: str = 'end',
-            delays=None):
+            delays=None, weight=None, weight_span: int = 0):
         """
         u, y    : training input (N,) or (N, n_in) and responses (N, n_out).
         lags    : response samples the model sees. The local linear model
@@ -168,12 +205,21 @@ class NarxModel:
                   slow mode without the many coefficients that adjacent
                   lags over the same span would give the linear part.
 
+        weight  : None counts every sample's error alike, so a decay is
+                  fitted mostly where it is loud. 'level' counts each error
+                  as a share of the local rms level (over `weight_span`
+                  samples), for the linear part, the network and the
+                  tuning; an array gives a weight per sample. See
+                  _level_weight.
+
         u may be None for a model with no input (a free decay).
         """
         delays = None if delays is None else _delays(lags, delays)
         if delays is not None:
             lags = len(delays)
-        X, Y, _ = regressors(u, y, lags, delays)
+        X, Y, tgt = regressors(u, y, lags, delays)
+        w_all = _level_weight(y, weight, weight_span)
+        w = None if w_all is None else w_all[tgt][:, None]
         y = np.asarray(y, float)
         n_out = y.shape[1]
         n_in = _inputs(u, len(y)).shape[1]
@@ -182,10 +228,12 @@ class NarxModel:
         Xs, Ys = (X - xm) / xs, Y / ys
         # linear part by least squares
         G = np.hstack([Xs, np.ones((len(Xs), 1))])
-        coef = np.linalg.lstsq(G, Ys, rcond=None)[0]
+        coef = (np.linalg.lstsq(G, Ys, rcond=None)[0] if w is None
+                else np.linalg.lstsq(G * w, Ys * w, rcond=None)[0])
         m = cls(fs=fs, lags=lags, n_out=n_out, n_in=n_in, x_mean=xm,
                 x_std=xs, y_std=ys, A=coef[:-1].T.copy(), b=coef[-1].copy(),
-                history=[], holdout=holdout, delays=delays)
+                history=[], holdout=holdout, delays=delays,
+                weight=weight, weight_span=int(weight_span))
         if hidden <= 0:
             return m
 
@@ -206,12 +254,13 @@ class NarxModel:
         # the network learns what the linear part leaves, in units of that
         # remainder, so a small nonlinear part is not lost in the scaling
         R = Ys - (Xs @ m.A.T + m.b)
-        m._r_std = R.std(0) + 1e-300
+        m._r_std = (R if w is None else R * w).std(0) + 1e-300
         n = len(Xs)
         held = _held_out(n, holdout)            # kept back for validation
         vi = torch.from_numpy(np.flatnonzero(held))
         Xt = torch.from_numpy(Xs)
         Rt = torch.from_numpy(R / m._r_std)
+        Wt = torch.from_numpy(np.ones((len(Xs), 1)) if w is None else w)
         opt = torch.optim.Adam(net.parameters(), lr=lr)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, epochs)
         best, best_state = np.inf, None
@@ -222,14 +271,14 @@ class NarxModel:
             rng.shuffle(idx_all)
             for i in range(0, len(idx_all), batch):
                 j = torch.from_numpy(np.sort(idx_all[i:i + batch]))
-                loss = ((net(Xt[j]) - Rt[j]) ** 2).mean()
+                loss = (((net(Xt[j]) - Rt[j]) * Wt[j]) ** 2).mean()
                 opt.zero_grad()
                 loss.backward()
                 opt.step()
             sched.step()
             net.eval()
             with torch.no_grad():
-                v = float(((net(Xt[vi]) - Rt[vi]) ** 2).mean())
+                v = float((((net(Xt[vi]) - Rt[vi]) * Wt[vi]) ** 2).mean())
             m.history.append(v)
             if v < best:
                 best = v
@@ -280,6 +329,8 @@ class NarxModel:
         # run is judged by. (Scaling by the one-step remainder instead put
         # nearly all the weight on the channels the linear part fits best.)
         scale = torch.from_numpy(self.y_std)
+        w_all = _level_weight(y, self.weight, self.weight_span)
+        wt = None if w_all is None else torch.from_numpy(w_all)[:, None]
         tgt = np.arange(M, len(y) - steps + 1)
         held = _held_out(len(tgt), self.holdout)
         val = torch.from_numpy(tgt[held])
@@ -298,6 +349,8 @@ class NarxModel:
                               + [ut[t0 + s - d] for d in D], dim=1)
                 pred = self._forward_t(x)
                 e2 = ((pred - yt[t0 + s]) / scale) ** 2
+                if wt is not None:
+                    e2 = e2 * wt[t0 + s] ** 2
                 if cap:
                     e2 = torch.clamp(e2, max=cap * cap)
                 tot = tot + e2.mean()
@@ -478,6 +531,32 @@ class NarxModel:
                     len(grid))
         return (c[b] - c[a]) / (b - a)[:, None, None]
 
+    def secant_slopes(self, u, y, at: Sequence[int], span: int):
+        """The linear model that best reproduces the network over `span`
+        samples centred on each target sample: a least squares fit to the
+        network's own predictions there. Same layout as local_slopes.
+
+        This is not the average of the slopes. Averaged slopes weigh every
+        instant of the cycle alike; a least squares fit weighs each by the
+        size of the motion, as a linear model fitted to the measured window
+        does, and it is this model whose pole is the frequency the response
+        is seen to oscillate at. For a cubic spring the averaged slopes
+        overstate the shift in frequency with amplitude about twofold."""
+        y = np.asarray(y, float)
+        X, _, tgt = regressors(u, y, self.lags, self.delays)
+        Xs = (X - self.x_mean) / self.x_std
+        P = self.predict(X) / self.y_std
+        ny = self.n_out * self.lags
+        scale = self.y_std[:, None] / self.x_std[None, :ny]
+        G = np.hstack([Xs, np.ones((len(Xs), 1))])
+        out = np.empty((len(at), self.n_out, ny))
+        for i, c in enumerate(np.asarray(at)):
+            a = np.searchsorted(tgt, c - span // 2)
+            b = max(np.searchsorted(tgt, c + span // 2), a + 1)
+            coef = np.linalg.lstsq(G[a:b], P[a:b], rcond=None)[0]
+            out[i] = coef[:ny].T * scale
+        return out
+
     def full_slopes(self, J):
         """Slopes laid out over every sample back to `reach`, zero at the
         delays the model does not see: (..., n_out, n_out*reach). With
@@ -493,13 +572,20 @@ class NarxModel:
         return out
 
     def local_modes(self, u, y, at: Sequence[int], f_max: float = None,
-                    zeta_max: float = 0.2, average: int = 0):
+                    zeta_max: float = 0.2, average: int = 0,
+                    method: str = 'tangent'):
         """Local poles and mode shapes at the given target samples.
 
         average : 0 linearises at each sample alone. A number of samples
                   averages the slopes over that span first
                   (averaged_slopes), which is the fair comparison with a
                   model fitted to a window of that length.
+        method  : 'tangent' reads the slopes of the network (averaged over
+                  `average`). 'secant' fits a linear model to the network's
+                  predictions over `average` samples (secant_slopes); its
+                  poles are the frequencies the response oscillates at, and
+                  are the ones to set beside a linear fit to a window or a
+                  measured frequency.
 
         The local linear model y(t+1) = sum_k A_k y(t-k) is put in companion
         form; each eigenvalue lam with eigenvector [phi lam^(L-1), ..., phi]
@@ -510,8 +596,17 @@ class NarxModel:
         real; oscillatory poles only, one of each conjugate pair."""
         L, n_out = self.reach, self.n_out
         f_max = f_max or self.fs / 2
-        J = (self.averaged_slopes(u, y, at, average) if average > 1
-             else self.local_slopes(u, y, at))
+        if method == 'secant':
+            if average <= 2 * L * n_out:
+                raise ValueError('the secant model needs `average`, a span '
+                                 'of samples well above the coefficients')
+            J = self.secant_slopes(u, y, at, average)
+        elif method != 'tangent':
+            raise ValueError(f"method must be 'tangent' or 'secant', "
+                             f"not {method!r}")
+        else:
+            J = (self.averaged_slopes(u, y, at, average) if average > 1
+                 else self.local_slopes(u, y, at))
         # spaced delays: the companion form covers every sample back to the
         # furthest, so it has more poles than the model has coefficients
         J = self.full_slopes(J)

@@ -196,3 +196,87 @@ def _ring(u):
             x = x + v * dt / sub
         y[i] = acc(x, v, u[i])
     return u, y
+
+
+def _softening_ringdown(n=3600, fs=1250.0, f0=98.0, zeta=0.002, soft=0.06):
+    """One mass on a spring that softens with amplitude, released from
+    rest at unit displacement. Returns the response and the frequency of
+    its oscillation from zero crossings in a window about each sample of
+    `at`."""
+    w0, sub = 2 * np.pi * f0, 20
+    dt = 1 / fs / sub
+
+    def acc(x, v):
+        return -w0 ** 2 * (1 - soft * x * x) * x - 2 * zeta * w0 * v
+    x, v, out = 1.0, 0.0, np.empty(n)
+    for i in range(n):
+        for _ in range(sub):
+            k1x, k1v = v, acc(x, v)
+            k2x, k2v = v + .5 * dt * k1v, acc(x + .5 * dt * k1x,
+                                              v + .5 * dt * k1v)
+            k3x, k3v = v + .5 * dt * k2v, acc(x + .5 * dt * k2x,
+                                              v + .5 * dt * k2v)
+            k4x, k4v = v + dt * k3v, acc(x + dt * k3x, v + dt * k3v)
+            x += dt * (k1x + 2 * k2x + 2 * k3x + k4x) / 6
+            v += dt * (k1v + 2 * k2v + 2 * k3v + k4v) / 6
+        out[i] = x
+    return out, fs
+
+
+def test_the_secant_model_gives_the_frequency_the_response_oscillates_at():
+    x, fs = _softening_ringdown()
+    y = (x + 1e-3 * np.random.default_rng(0).standard_normal(len(x)))[:, None]
+    net = NarxModel.fit(None, y, fs, lags=4, hidden=64, layers=2, epochs=120,
+                        steps=10, tune_epochs=15, holdout='spread')
+    W, at = 240, np.array([240, 500, 800, 1200])
+    true = []
+    for c in at:
+        s = x[c - W // 2:c + W // 2]
+        k = np.nonzero((s[:-1] < 0) & (s[1:] >= 0))[0]
+        tz = k + s[k] / (s[k] - s[k + 1])
+        true.append(fs * (len(tz) - 1) / (tz[-1] - tz[0]))
+    true = np.array(true)
+    assert true[-1] - true[0] > 0.8             # it softens with amplitude
+
+    def freq(method):
+        ms = net.local_modes(None, y, at, average=W, method=method)
+        return np.array([m['freq'][np.argmin(abs(m['freq'] - 98))]
+                         for m in ms])
+    sec, tan = freq('secant'), freq('tangent')
+    print('true', true.round(2), 'secant', sec.round(2), 'tangent',
+          tan.round(2))
+    assert np.abs(sec - true).max() < 0.25
+    # averaged slopes overstate the shift at the highest amplitude
+    assert true[0] - tan[0] > 2 * abs(true[0] - sec[0])
+    assert net.secant_slopes(None, y, at, W).shape == (4, 1, 4)
+    with pytest.raises(ValueError):
+        net.local_modes(None, y, at, method='secant')       # needs a span
+    with pytest.raises(ValueError):
+        net.local_modes(None, y, at, average=W, method='chord')
+
+
+def test_errors_can_be_weighed_by_the_level_of_the_response():
+    from cva_nn import _level_weight
+    u2 = np.zeros(3000)
+    u2[5:8] = 1e6
+    _, y = _ring(u2)
+    y = y[20:]
+    w = _level_weight(y, 'level')
+    assert _level_weight(y, None) is None
+    assert np.isclose(np.mean(w ** 2), 1.0)
+    assert w[-200:].mean() > 3 * w[:200].mean()     # the quiet tail counts
+    # a linear decay has the same poles however the errors are weighed
+    a = NarxModel.fit(None, y, FS, lags=3, hidden=0)
+    b = NarxModel.fit(None, y, FS, lags=3, hidden=0, weight='level')
+    fa = a.local_modes(None, y, [100])[0]['freq']
+    fb = b.local_modes(None, y, [100])[0]['freq']
+    assert np.allclose(np.sort(fa)[:2], np.sort(fb)[:2], rtol=2e-3)
+    net = NarxModel.fit(None, y, FS, lags=3, hidden=16, layers=1, epochs=3,
+                        steps=3, tune_epochs=2, holdout='spread',
+                        weight='level')
+    assert net.weight == 'level' and np.isfinite(net.predict(
+        regressors(None, y, 3)[0])).all()
+    with pytest.raises(ValueError):
+        NarxModel.fit(None, y, FS, lags=3, hidden=0, weight=np.ones(5))
+    with pytest.raises(ValueError):
+        NarxModel.fit(None, y, FS, lags=3, hidden=0, weight='loud')

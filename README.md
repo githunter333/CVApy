@@ -794,10 +794,81 @@ impact the responses-only run diverges: with no input to correct it, a model
 that is slightly unstable has nothing to hold it over thousands of samples.
 Tested on simulations only, not yet on a measured impact.
 
+### Reading a pole from the network: tangent or secant
+
+`local_modes(..., average=W)` averages the network's slopes over W samples
+(the tangent model). That weighs every instant of the cycle alike, and it is
+not the frequency the response oscillates at: on a simulated ringdown with a
+softening cubic spring it overstates the shift in frequency with amplitude
+about twofold (true 96.6 Hz at the highest amplitude, tangent 95.6). On the
+dumbbell rocking mode it was about 1 Hz from the measured frequency, with
+damping scattered about zero.
+
+`local_modes(..., average=W, method='secant')` fits a linear model by least
+squares to the network's own predictions over the W samples
+(`secant_slopes`). It weighs each instant by the size of the motion, as a
+linear fit to the measured window does, and its pole is the frequency of the
+oscillation (96.5 Hz in the same simulation; 0.15 Hz rms from sliding-window
+fits on the dumbbell rocking mode, with the right trend). Use the secant
+model beside a measured frequency or a linear fit; use the tangent model,
+without averaging, for how the stiffness changes within a cycle.
+
+`NarxModel.fit(..., weight='level')` counts each error as a share of the
+local rms level, for the linear part, the network and the tuning. Without it
+a decay is fitted mostly where it is loud. It steadied the damping of the
+dumbbell rocking mode; on the cubic simulation it made the frequency
+slightly worse (0.19 against 0.10 Hz rms), so it is an option, not the
+default. With it, a mode that has died away into the noise is no longer
+reported for the rest of the record.
+
 Load order: PyTorch and scikit-learn each bring an OpenMP library, and the
 process aborts in scikit-learn's clustering if PyTorch was loaded first.
 `cva_nn` loads scikit-learn first; do the same in any script that imports
 `torch` directly.
+
+## A ladder of models, and the poles they agree on
+
+A model with a few lags resolves only the modes with a moderate number of
+samples in each cycle, so no one sample rate and lag count suits a record
+with a slow mode beside a fast one. `cva_ladder.py` fits the record at the
+full rate and at each halving of it (the rungs), with the same few lags, and
+from each rung keeps only the poles with 5 to 20 samples per cycle. The
+bands of neighbouring rungs overlap, and each rung is fitted with more than
+one lag count (3 and 4 unless set), so a mode is seen by several runs.
+
+```python
+from cva_ladder import ladder, consensus, tracks, plot_ladder
+lad = ladder(u, y, fs)          # u = None for responses only
+con = consensus(lad)            # poles the runs agree on, at each time
+trk = tracks(con)               # the same, grouped along time into modes
+plot_ladder(lad, con, trk, 'ID1-LC1').savefig('ladder.png')
+```
+
+At each time the poles of all the runs are grouped by frequency (within 3%)
+and shape (MAC 0.7 or more). A group is kept if at least two runs, and at
+least half of the runs whose band holds that frequency, are in it; the range
+of the group is a first measure of how well the pole is known. This is the
+stabilisation diagram of modal analysis, across sample rates as well as
+model orders, and along time. The figure shows the ladder itself (every
+run's poles and its band), the agreed frequencies and damping against time,
+and the mode shapes.
+
+Each run is a linear model fitted to a sliding window (240 samples at every
+rung, so a slow rung's window is long in time); the whole ladder takes about
+a second. `network=True` fits the network once at each rung instead, with
+errors weighed by level, and reads its secant model over the same window
+(see "Reading a pole from the network" above); on the dumbbell records it
+then finds the same modes as the linear ladder (about 70 s for ten runs). With a measured input the decimated
+rungs see it half their lags ahead, as the second model of a pair does.
+
+On the dumbbell ringdowns at 20 kHz (four accelerometers, responses only,
+1.6 s) the ladder finds the rocking mode and the axial mode without any
+setting chosen for the record: 145.2 and 1390 Hz on the solid specimen,
+98.4 and 1209 Hz on ID1-LC1, 111.0 and 1157 Hz on ID9-LC1. Not yet in the
+GUI. Limits: the record must hold four windows at a rung for that rung to be
+used, so the slowest mode found is set by the record length; a mode in the
+band of a single rung is agreed only between lag counts; and a harmonic of a
+strong mode is reported as a mode (198 Hz on ID1-LC1).
 
 ## Plotting
 
