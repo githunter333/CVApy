@@ -1,0 +1,9 @@
+linear first try: 1.382
+network, from zero, pass 0: model fit 0.015; on the chain 0.070, drive against true 0.240
+network, from zero, pass 1: model fit 0.011; on the chain 0.056, drive against true 0.239
+network, from zero, pass 2: model fit 0.008; on the chain 0.045, drive against true 0.188
+network, from zero, pass 3: model fit 0.007; on the chain 0.055, drive against true 0.189
+network, from the linear drive, pass 0: model fit 0.026; on the chain 0.086, drive against true 1.474
+network, from the linear drive, pass 1: model fit 0.026; on the chain 0.056, drive against true 1.466
+network, from the linear drive, pass 2: model fit 0.017; on the chain 0.045, drive against true 1.308
+network, from the linear drive, pass 3: model fit 0.013; on the chain 0.050, drive against true 1.127

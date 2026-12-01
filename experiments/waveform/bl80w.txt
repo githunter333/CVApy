@@ -1,0 +1,15 @@
+fitted in 397 s
+burst level  0.3 seed 11: run alone 0.5 s, error: network (level weighted) 0.187
+burst level  0.3 seed 12: run alone 0.5 s, error: network (level weighted) 0.193
+burst level  1.0 seed 11: run alone 0.5 s, error: network (level weighted) 0.088
+burst level  1.0 seed 12: run alone 0.5 s, error: network (level weighted) 0.097
+burst level  4.0 seed 11: run alone 0.5 s, error: network (level weighted) 0.090
+burst level  4.0 seed 12: run alone 0.5 s, error: network (level weighted) 0.074
+level 1.0: pass 0: model fit 0.059; on the chain 0.209, drive against true 0.422
+level 1.0: pass 1: model fit 0.090; on the chain 0.221, drive against true 0.426
+level 1.0: pass 2: model fit 0.168; on the chain 0.195, drive against true 0.421
+level 1.0: pass 3: model fit 0.182; on the chain 0.193, drive against true 0.420
+level 4.0: pass 0: model fit 0.240; on the chain 0.292, drive against true 0.719
+level 4.0: pass 1: model fit 0.229; on the chain 0.235, drive against true 0.688
+level 4.0: pass 2: model fit 0.202; on the chain 0.193, drive against true 0.673
+level 4.0: pass 3: model fit 0.195; on the chain 0.185, drive against true 0.668

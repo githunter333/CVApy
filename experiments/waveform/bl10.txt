@@ -1,0 +1,25 @@
+softness 0.1: training 60 s, in tension 51% of the time
+fitted in 381 s; one step: linear 0.0155, network 0.0065
+burst level  0.3 seed 11: run alone 0.5 s, error: linear 0.045, network 0.034
+burst level  0.3 seed 12: run alone 0.5 s, error: linear 0.053, network 0.020
+burst level  1.0 seed 11: run alone 0.5 s, error: linear 0.045, network 0.024
+burst level  1.0 seed 12: run alone 0.5 s, error: linear 0.053, network 0.015
+burst level  4.0 seed 11: run alone 0.5 s, error: linear 0.045, network 0.011
+burst level  4.0 seed 12: run alone 0.5 s, error: linear 0.053, network 0.007
+joint changes the target at mass 6 by 11%
+  chain-made linear   pass 0: model fit 0.007; on the chain: mass 6 error 0.034, drive against true 0.113, drive peak 0.98
+  chain-made linear   pass 1: model fit 0.003; on the chain: mass 6 error 0.007, drive against true 0.060, drive peak 0.98
+  chain-made linear   pass 2: model fit 0.003; on the chain: mass 6 error 0.006, drive against true 0.045, drive peak 0.98
+  chain-made linear   pass 3: model fit 0.003; on the chain: mass 6 error 0.007, drive against true 0.041, drive peak 0.98
+  chain-made network  pass 0: model fit 0.003; on the chain: mass 6 error 0.026, drive against true 0.091, drive peak 0.96
+  chain-made network  pass 1: model fit 0.003; on the chain: mass 6 error 0.008, drive against true 0.058, drive peak 0.98
+  chain-made network  pass 2: model fit 0.003; on the chain: mass 6 error 0.006, drive against true 0.044, drive peak 0.98
+  chain-made network  pass 3: model fit 0.003; on the chain: mass 6 error 0.007, drive against true 0.041, drive peak 0.98
+  hand-made  linear   pass 0: model fit 0.071; on the chain: mass 6 error 0.084, drive against true nan, drive peak 2.58
+  hand-made  linear   pass 1: model fit 0.047; on the chain: mass 6 error 0.048, drive against true nan, drive peak 3.07
+  hand-made  linear   pass 2: model fit 0.036; on the chain: mass 6 error 0.037, drive against true nan, drive peak 3.24
+  hand-made  linear   pass 3: model fit 0.031; on the chain: mass 6 error 0.032, drive against true nan, drive peak 3.43
+  hand-made  network  pass 0: model fit 0.072; on the chain: mass 6 error 0.073, drive against true nan, drive peak 2.57
+  hand-made  network  pass 1: model fit 0.046; on the chain: mass 6 error 0.047, drive against true nan, drive peak 3.09
+  hand-made  network  pass 2: model fit 0.036; on the chain: mass 6 error 0.036, drive against true nan, drive peak 3.23
+  hand-made  network  pass 3: model fit 0.031; on the chain: mass 6 error 0.031, drive against true nan, drive peak 3.42

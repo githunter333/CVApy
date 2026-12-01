@@ -10,7 +10,8 @@ A network model fitted to a random record of a nonlinear structure can be used t
 
 - **Question:** how hard is it to use the CVApy network models to produce a given transient waveform?
 - **Answer:** the method took a few hours to build and worked on the first system tried. The model is the hard part: it must run alone for the whole transient and must have seen the amplitudes the target needs.
-- **Scope:** simulation only, one smooth nonlinearity, low noise. Nothing is in CVApy yet; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
+- **Bilinear joint:** with the joint 10% softer in tension, linear and network control both work. At 80% linear control fails; network control gives 7% at high level but 24% at a quarter of that level, because the network is accurate only where the training record was loud.
+- **Scope:** simulation only, a cubic spring and a bilinear joint, low noise. No CVApy module is changed; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
 
 # The system
 
@@ -84,9 +85,34 @@ Table: Error at mass 6 on the chain for the hand-made target.
 - The network model itself matches this target only to 4 to 7%, so part of the error is that the shape is hard to reach from a force on mass 1.
 - The drives peak at 13 to 20, against about 5 in the training record, and at full amplitude the spring stretch reaches 5.5e-7, past the 4.8e-7 seen in training. The network is being used outside what it was fitted on, and the result degrades but does not fail.
 
+# A bilinear joint
+
+The same chain with the cubic term removed and the spring between masses 4 and 5 softer in tension than in compression, by 10% and by 80% as in the r6dof records. Same training force, 4 lags, same solver and corrections. A bilinear system behaves the same at every level, so the only linear model is the one fitted to the same record.
+
+**10% softer in tension.** The joint changes the target at mass 6 by 11%. Linear control gives 3.4% on the first try and network control 2.6%; both reach 0.7% after one correction. The network adds little.
+
+**80% softer in tension.** The joint changes the target by 98%.
+
+| Target | Linear, first try | Network, first try | Network, after corrections |
+|---|---|---|---|
+| Chain-made, 1× level | 138% | 24% | 21 to 23% |
+| Chain-made, 4× level | 138% | 7.0% | 4.5 to 5.6% |
+| Hand-made, 1× level | 427% | 59% | 55 to 65% |
+
+Table: Error at mass 6 on the chain with the joint 80% softer in tension.
+
+- Linear control fails, and its corrections diverge within two passes.
+- The network's result follows how well it runs alone: over a whole unseen burst it is 3 to 4% off at 4× level, 11 to 14% at 1× and 31 to 43% at 0.3×.
+- The chain scales exactly with level and the network does not. Training counts errors in absolute terms, so the loud stretches of the record dominate.
+- Counting errors as a share of the local level in training evens this out but does not cure it: run alone 19% at 0.3×, 9% at 1× and 7 to 9% at 4×. Control at 1×: 21% falling to 19%. At 4×: 29% falling to 19%, worse than the 7% without it.
+- At 4×, a solve started from the linear model's drive reached the same 5% with a quite different drive. The drive for a given waveform is not unique here.
+
+![Bilinear chain: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Right: network control.](waveform_bilinear.png){width=6.5in}
+
 # Cautions
 
-- One smooth nonlinearity, 0.5% noise, and a training record that covered the amplitude range. A joint with hysteresis or impacts will be harder to model.
+- Two nonlinearities without memory, 0.5% noise, and a training record that covered the amplitude range. A joint with hysteresis or impacts will be harder to model.
+- On the strong bilinear joint the network is accurate only near the top of the trained levels. A target should be checked against the model run alone at that level before a drive is trusted.
 - One training run and one target per case.
 - The corrections were at full gain. A reduced gain, as a controller would use, might keep the linear models from diverging, so the comparison after corrections is harsh on them. The first-try figures do not depend on this.
 - The chain-made target is reachable by construction. The hand-made target shows what happens when it may not be.
@@ -102,10 +128,11 @@ Table: Error at mass 6 on the chain for the hand-made target.
 
 # Next steps
 
-- A harder nonlinearity on the same chain: the bilinear joint already in `cva_sim.py`, or a dead zone.
+- A model that scales with level for the bilinear joint: inputs and outputs divided by the local level, or a network whose form is scale-free.
+- A dead zone on the same chain.
 - More noise, fewer measured responses, and a shorter training record.
 - Reduced-gain corrections, for a fair comparison with the linear models.
 - Several control points with several drives.
 - If these hold, a module in CVApy and a trial on shaker data.
 
-Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_plot.py`, `wf_plot2.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.
+Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_bilin.py`, `wf_bilin2.py`, `wf_bilin3.py` (bilinear joint), `wf_plot.py`, `wf_plot2.py`, `wf_plot_bl.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.
