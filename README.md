@@ -756,6 +756,24 @@ the model has coefficients; the extra ones are not physical. It is a
 compromise: on the dumbbell ringdown it was tried on, it kept a third of a
 modulation that 3 adjacent lags showed in full and 16 lags did not show at all.
 
+"Pair: a second model on a decimated copy" fits two models to the one window,
+again for a slow mode beside a fast one. The first is the fit as set, at the
+record's own rate; give it few lags (about 3) and it follows the fast mode and
+how that mode moves within the slow cycle. The second is the same fit on a
+copy of the window decimated by the factor given (low-pass filtered with no
+phase shift, 20 decimated samples dropped at each end), with its own number of
+lags. It gives the slow mode, its drift and its harmonics, and sees nothing
+above its own half sample rate, so the two are read together. Aim for about 12
+samples per cycle of the slow mode and about 16 lags; a few lags were not
+enough on the records tried. The second model's pages are in tabs marked
+"NN slow", each saying on the page which model it shows. On hammer ringdowns
+of a jointed dumbbell (a rocking mode near 100 Hz beside an axial mode near
+1200 Hz, 5 kHz, decimated by 4; four records) the first model gave the
+modulation of the axial mode and the second the rocking mode within 0.6 Hz,
+where no single setting gave both. In code, `fit_pair(u, y, fs, lags=3, slow_decimate=4,
+slow_lags=16)` returns both results and both models, and
+`decimated(time, u, y, 4)` is the record the second belongs to.
+
 On a simulated two-mass ringdown with a cubic spring (8 s at 1000 Hz), one
 free run over the whole record has error 0.09 for the single linear model and
 0.02 for the network, with the input or without it, and the second mode's

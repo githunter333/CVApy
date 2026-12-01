@@ -147,6 +147,53 @@ def test_far_lags_reach_further_back_and_still_make_a_run():
     assert list(plain['delays']) == [1, 2, 3] and int(plain['lags']) == 3
 
 
+def test_a_pair_is_a_second_model_on_a_decimated_copy():
+    from cva_nn_run import decimated, split_pair
+    from test_cva_nn import _ring
+    u = np.zeros(6000)
+    u[5:8] = 1e6
+    _, y = _ring(u)
+    yy = y[20:]
+    N, q = len(yy), 2
+    t = np.arange(N) / FS
+    # the decimated copy: every q-th sample, less the ends
+    td, ud, yd = decimated(t, np.zeros((N, 0)), yy, q)
+    assert len(td) == len(yd) == -(-N // q) - 40 and ud.shape == (len(yd), 0)
+    assert np.allclose(td, t[::q][20:-20])
+    assert np.abs(yd - yy[::q][20:-20]).max() < 0.02 * np.abs(yy).max()
+    lines = []
+    both = fit_in_subprocess(np.zeros(N), yy, FS,
+                             on_line=lines.append, transient=True,
+                             response_only=True, slow_decimate=q,
+                             slow_lags=4,
+                             **{**SETTINGS, 'stride': 100, 'average': 300})
+    res, slow = split_pair(both)
+    assert any('decimated by 2 to 500 Hz' in ln for ln in lines)
+    assert int(res['lags']) == 3 and 'decimate' not in res
+    assert int(slow['lags']) == 4 and int(slow['decimate']) == q
+    assert float(slow['fs']) == FS / q
+    assert int(slow['stride']) == 50 and int(slow['average']) == 150
+    assert slow['slopes'].shape[1:] == (2, 2 * 4)
+    assert slow['whole_lin_err'] < 0.05
+    runs = [NetworkRun.from_result(r, tt, np.zeros(len(d)), d, f,
+                                   base_cfg=CVAConfig(freq_max=f / 2),
+                                   verbose=False)
+            for r, tt, d, f in ((res, t, yy, FS), (slow, td, yd, FS / q))]
+    assert 'slow model of a pair' not in runs[0].describe()
+    assert 'decimated by 2 to 500 Hz' in runs[1].describe()
+    assert isinstance(runs[1].plot_iterated_prediction(dpi=50), Figure)
+
+    # both models give the system's lowest mode at the same frequency
+    def lowest(run):
+        w = run.windows[len(run.windows) // 2]
+        sp = np.log(w.eigenvalues[np.imag(w.eigenvalues) > 0]) * run.fs
+        f, z = np.abs(sp) / 2 / np.pi, -np.real(sp) / np.abs(sp)
+        return f[z < 0.1].min()
+    assert abs(lowest(runs[0]) - lowest(runs[1])) < 0.01 * lowest(runs[0])
+    # one model is what a fit without the option still gives
+    assert split_pair(res)[1] is None
+
+
 def test_record_of_responses_only_gets_an_assumed_impulse(tmp_path):
     import cva_record
     y = np.zeros((600, 2))

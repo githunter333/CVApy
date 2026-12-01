@@ -341,7 +341,8 @@ class NetworkWorker(QObject):
     builds a run from its local models and takes that through the same
     clustering and mode-shape stages as the sweep."""
 
-    done   = Signal(object, object, object)      # run, clust, ms
+    # run, clust, ms, and the same three for the slow model of a pair
+    done   = Signal(object, object, object, object)
     failed = Signal(str)
     NN_ZETA_MAX = 0.05
 
@@ -352,6 +353,16 @@ class NetworkWorker(QObject):
         self.lines = deque()
         self.status = (0, 'Network fit …')
         self._stop = False
+        # a pair is two fits one after the other: each gets half the bar
+        self._pair = int(settings.get('slow_decimate', 0)) > 1
+        self._second = False
+
+    def _fit_status(self, pct, text):
+        if self._pair:
+            pct = pct // 2 + (41 if self._second else 0)
+            text = text.replace('Network', 'Network, slow model'
+                                if self._second else 'Network, first model')
+        self.status = (pct, text)
 
     def request_stop(self):
         self._stop = True
@@ -359,71 +370,94 @@ class NetworkWorker(QObject):
     def _line(self, line):
         self.lines.append(line)
         low = line.strip()
+        if low.startswith('Pair of models, second'):
+            self._second = True
         if low.startswith('epoch'):
             try:
                 ep = int(low.split()[1].rstrip(':'))
                 n = max(1, int(self.settings['epochs']))
-                self.status = (2 + int(43 * ep / n),
-                               f'Network — one-step training, epoch {ep}/{n}')
+                self._fit_status(
+                    2 + int(43 * ep / n),
+                    f'Network — one-step training, epoch {ep}/{n}')
             except (ValueError, IndexError):
                 pass
         elif low.startswith('tune epoch'):
             try:
                 ep = int(low.split()[2].rstrip(',:'))
                 n = max(1, int(self.settings['tune_epochs']))
-                self.status = (45 + int(35 * min(ep, n) / n),
-                               f'Network — tuning over '
-                               f'{self.settings["steps"]} steps, '
-                               f'epoch {ep}/{n}')
+                self._fit_status(
+                    45 + int(35 * min(ep, n) / n),
+                    f'Network — tuning over {self.settings["steps"]} '
+                    f'steps, epoch {ep}/{n}')
             except (ValueError, IndexError):
                 pass
         elif low.startswith('linearising'):
-            self.status = (82, 'Network — local models at each window')
+            self._fit_status(82, 'Network — local models at each window')
+
+    def _stages(self, res, time, inputd, datout, fs, name, pct):
+        """A run from one model's result, taken through the clustering
+        and mode-shape stages. The frequency limits are kept below that
+        model's half sample rate."""
+        from dataclasses import replace
+        from cva_nn_run import NetworkRun
+        p, tpl = self.p, self.template
+        self.status = (pct, f'{name} — building the run')
+        cfg = replace(tpl.cfg)
+        cfg.freq_max = min(cfg.freq_max or fs / 2.0, fs / 2.0)
+        f_max = min(p['f_max'], fs / 2.0)
+        run = NetworkRun.from_result(
+            res, time, inputd, datout, fs, base_cfg=cfg,
+            in_names=tpl.in_names, out_names=tpl.out_names,
+            spec=tpl.spec, meta=tpl.meta)
+        run.eigenvalue_significance()
+        self.status = (pct + 2, f'{name} — tracking modes')
+        print(f'\n--- {name}: clustering and mode tracking ---')
+        # The network's local model keeps every pole of its companion
+        # form. The heavily damped ones are not modes of the structure,
+        # and split into "modal" responses they are large and cancel
+        # each other, so only lightly damped poles are tracked.
+        print(f'Tracking poles with damping below '
+              f'{100 * self.NN_ZETA_MAX:.0f}% of critical')
+        clust = CVAPhiCluster(run, k_max=p['k_max'],
+                              n_pca_var=p['n_pca_var'],
+                              kmeans_rep=p['kmeans_rep'],
+                              f_min=p['f_min'], f_max=f_max,
+                              zeta_max=self.NN_ZETA_MAX)
+        clust.fit(n_clusters=p['n_clusters'])
+        self.status = (pct + 5, f'{name} — mode shapes')
+        print(f'\n--- {name}: mode shapes ---')
+        ms = CVAModeShapes(run, clust, min_im_frac=p['min_im_frac'],
+                           f_min=p['f_min'], zeta_max=p['zeta_max'],
+                           n_modes_max=p['n_modes_max'])
+        ms.extract()
+        return run, clust, ms
 
     @Slot()
     def execute(self):
-        from cva_nn_run import NetworkRun, fit_in_subprocess
-        p = self.p
+        from cva_nn_run import decimated, fit_in_subprocess, split_pair
         time, inputd, datout, fs = self.data
         saved_stdout = sys.stdout
         try:
             res = fit_in_subprocess(inputd, datout, fs, on_line=self._line,
                                     stop=lambda: self._stop, **self.settings)
+            res, res_slow = split_pair(res)
             sys.stdout = _LineBuffer(self.lines)
-            self.status = (86, 'Network — building the run')
-            tpl = self.template
-            run = NetworkRun.from_result(
-                res, time, inputd, datout, fs, base_cfg=tpl.cfg,
-                in_names=tpl.in_names, out_names=tpl.out_names,
-                spec=tpl.spec, meta=tpl.meta)
-            run.eigenvalue_significance()
-            self.status = (90, 'Network — tracking modes')
-            print('\n--- Network: clustering and mode tracking ---')
-            # The network's local model keeps every pole of its companion
-            # form. The heavily damped ones are not modes of the structure,
-            # and split into "modal" responses they are large and cancel
-            # each other, so only lightly damped poles are tracked.
-            print(f'Tracking poles with damping below '
-                  f'{100 * self.NN_ZETA_MAX:.0f}% of critical')
-            clust = CVAPhiCluster(run, k_max=p['k_max'],
-                                  n_pca_var=p['n_pca_var'],
-                                  kmeans_rep=p['kmeans_rep'],
-                                  f_min=p['f_min'], f_max=p['f_max'],
-                                  zeta_max=self.NN_ZETA_MAX)
-            clust.fit(n_clusters=p['n_clusters'])
-            self.status = (96, 'Network — mode shapes')
-            print('\n--- Network: mode shapes ---')
-            ms = CVAModeShapes(run, clust, min_im_frac=p['min_im_frac'],
-                               f_min=p['f_min'], zeta_max=p['zeta_max'],
-                               n_modes_max=p['n_modes_max'])
-            ms.extract()
+            run, clust, ms = self._stages(res, time, inputd, datout, fs,
+                                          'Network', 86)
+            slow = None
+            if res_slow is not None:
+                q = int(res_slow['decimate'])
+                td, ud, yd = decimated(time, inputd, datout, q,
+                                       int(res_slow['trim']))
+                slow = self._stages(res_slow, td, ud, yd, fs / q,
+                                    'Network, slow model', 93)
             self.status = (100, 'Complete')
             sys.stdout.flush()
-            self.done.emit(run, clust, ms)
+            self.done.emit(run, clust, ms, slow)
         except InterruptedError as e:
             self.lines.append(f'\n*** {e} ***')
             self.status = (0, 'Stopped')
-            self.done.emit(None, None, None)
+            self.done.emit(None, None, None, None)
         except Exception:
             try:
                 sys.stdout.flush()
@@ -517,6 +551,23 @@ class NetworkDialog(QDialog):
         self.free.toggled.connect(self.skip.setEnabled)
         f.addRow('lags', self.lags)
         f.addRow('far lags (samples back)', self.far)
+        self.pair = QCheckBox('pair: a second model on a decimated copy')
+        self.pair.setToolTip(
+            'For a slow mode beside a fast one. Give the first model few '
+            'lags (about 3): it follows the fast mode and how that mode '
+            'moves within the slow cycle. The second model is the same fit '
+            'on a decimated copy and gives the slow mode, its drift and '
+            'its harmonics. Its pages are in tabs marked NN slow.')
+        self.slow_q = spin(4, 2, 512, 'Decimation of the copy. Aim for '
+                           'about 12 samples per cycle of the slow mode.')
+        self.slow_lags = spin(16, 2, 64, 'Lags of the second model. About '
+                              '16; a few are not enough for it.')
+        f.addRow('', self.pair)
+        f.addRow('second model: decimate by', self.slow_q)
+        f.addRow('second model: lags', self.slow_lags)
+        for w in (self.slow_q, self.slow_lags):
+            w.setEnabled(False)
+            self.pair.toggled.connect(w.setEnabled)
         f.addRow('tune over (steps)', self.steps)
         f.addRow('training epochs', self.epochs)
         f.addRow('tuning epochs', self.tune_epochs)
@@ -527,8 +578,10 @@ class NetworkDialog(QDialog):
         self.cost = QLabel()
         self.cost.setWordWrap(True)
         lay.addWidget(self.cost)
-        for w in (self.epochs, self.tune_epochs, self.steps, self.stride):
+        for w in (self.epochs, self.tune_epochs, self.steps, self.stride,
+                  self.slow_q):
             w.valueChanged.connect(self._refresh)
+        self.pair.toggled.connect(self._refresh)
         self.fit_pct.valueChanged.connect(self._refresh)
         self.kind.currentIndexChanged.connect(self._kind_changed)
         if not measured_input:
@@ -570,10 +623,19 @@ class NetworkDialog(QDialog):
         if steps > 1:
             sec += unit * self.tune_epochs.value() * 0.65 * steps / 2
         n_win = self._n // max(1, self.stride.value())
+        second = ''
+        if self.pair.isChecked():
+            q = self.slow_q.value()
+            sec *= 1 + 1 / q
+            fs2 = self._fs / q
+            second = (f' Second model at {fs2:g} Hz, {self._n // q} samples: '
+                      f'12 samples per cycle at {fs2 / 12:.3g} Hz, nothing '
+                      f'above {fs2 / 2:g} Hz.')
         self.cost.setText(
             f'{self._n} samples in the window, {n_fit / self._fs:.1f} s '
             f'fitted, {n_win} local models. Rough time: '
-            f'{max(sec, 5) / 60:.0f} to {max(2 * sec, 10) / 60:.0f} min.')
+            f'{max(sec, 5) / 60:.0f} to {max(2 * sec, 10) / 60:.0f} min.'
+            + second)
 
     def far_lags(self):
         """The far lags typed in, as whole numbers; text that is not a
@@ -595,7 +657,10 @@ class NetworkDialog(QDialog):
                     stride=self.stride.value(),
                     transient=self.kind.currentIndex() == 1,
                     response_only=self.free.isChecked(),
-                    skip=self.skip.value())
+                    skip=self.skip.value(),
+                    slow_decimate=(self.slow_q.value()
+                                   if self.pair.isChecked() else 0),
+                    slow_lags=self.slow_lags.value())
 
 
 # =============================================================================
@@ -1388,6 +1453,7 @@ class MainWindow(QMainWindow):
         self.nn_run = None           # the network fit, as a run
         self.nn_clust = None
         self.nn_ms = None
+        self.nn_slow = None          # (run, clust, ms) of a pair's slow model
         self.thread = None
         self.worker = None
         self._figs = []
@@ -1633,7 +1699,7 @@ class MainWindow(QMainWindow):
         # A new record invalidates anything held from the previous one.
         self.run_obj, self.clust_obj, self.ms_obj = run, None, None
         self._nl_res = None
-        self.nn_run = self.nn_clust = self.nn_ms = None
+        self.nn_run = self.nn_clust = self.nn_ms = self.nn_slow = None
         self.btn_plots.setEnabled(True)
         self.btn_nl.setEnabled(run.inputd is not None)
         self.btn_nn.setEnabled(run.inputd is not None)
@@ -1853,6 +1919,7 @@ class MainWindow(QMainWindow):
     # neural network fit (cva_nn_run): the pipeline plots, from a network
     # ------------------------------------------------------------------
     NN_PREFIX = 'NN '
+    NN_SLOW_PREFIX = 'NN slow '
 
     def start_network(self):
         """Fit the network to the loaded record over the analysis window."""
@@ -1927,6 +1994,14 @@ class MainWindow(QMainWindow):
                 'The slopes would be averaged over more than half the '
                 'window. Shorten the span.')
             return
+        q = int(st['slow_decimate'])
+        if q > 1 and m.sum() // q < 540:
+            QMessageBox.warning(
+                self, 'Second model: too few samples',
+                f'Decimated by {q}, the window holds {int(m.sum()) // q} '
+                f'samples; the second model needs about 550. Lower the '
+                f'decimation or lengthen the window.')
+            return
         U = np.asarray(run.inputd, float).reshape(len(t), -1)[m]
         Y = np.asarray(run.datout, float)[m]
 
@@ -1954,15 +2029,19 @@ class MainWindow(QMainWindow):
         self._poll.start()
         self.thread.start()
 
-    @Slot(object, object, object)
-    def on_network_done(self, run, clust, ms):
+    @Slot(object, object, object, object)
+    def on_network_done(self, run, clust, ms, slow):
         self._teardown_thread()
         self.btn_plots.setEnabled(self.run_obj is not None)
         if run is None:
             return
         self.nn_run, self.nn_clust, self.nn_ms = run, clust, ms
+        self.nn_slow = slow
         self.append_log('\n' + run.describe())
         self.append_log(repr(clust))
+        if slow is not None:
+            self.append_log('\n' + slow[0].describe())
+            self.append_log(repr(slow[1]))
         self.build_figures(select=self.NN_PREFIX + 'Free run')
 
     # ------------------------------------------------------------------
@@ -2041,11 +2120,16 @@ class MainWindow(QMainWindow):
                                  f_max=p['psd_fmax'], dpi=p['dpi'])))
             if has_cva:
                 jobs += self._model_jobs(run, clust, ms, p)
-            nn_note = None
+            nn_notes = []                # (tab prefix, what to say there)
             if self.nn_run is not None:
                 jobs += self._model_jobs(self.nn_run, self.nn_clust,
                                          self.nn_ms, p, self.NN_PREFIX)
-                nn_note = self.nn_run.describe()
+                if self.nn_slow is not None:
+                    jobs += self._model_jobs(*self.nn_slow, p,
+                                             self.NN_SLOW_PREFIX)
+                    nn_notes.append((self.NN_SLOW_PREFIX,
+                                     self.nn_slow[0].describe()))
+                nn_notes.append((self.NN_PREFIX, self.nn_run.describe()))
 
             import time as _time
             self.progress.setRange(0, 100)
@@ -2069,7 +2153,9 @@ class MainWindow(QMainWindow):
                     if not isinstance(fig, Figure):
                         continue
                     name = title if len(figs) == 1 else f'{title} {i}'
-                    if nn_note and title.startswith(self.NN_PREFIX):
+                    nn_note = next((n for pre, n in nn_notes
+                                    if title.startswith(pre)), None)
+                    if nn_note:
                         # say on the page itself which model it shows
                         fig.text(0.005, 0.995, nn_note, fontsize=8,
                                  color='tab:red', ha='left', va='top')

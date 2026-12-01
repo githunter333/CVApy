@@ -51,7 +51,11 @@ DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 layers=3, fit_fraction=2 / 3, stride=250, average=960,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
                 n_traces=40, seed=0, transient=False, response_only=False,
-                whole_max=20000, far_lags=())
+                whole_max=20000, far_lags=(), slow_decimate=0, slow_lags=16)
+
+# a pair of models: the second is fitted to a decimated copy of the record
+SLOW = 'slow__'                 # prefix of the second model's result arrays
+PAIR_TRIM = 20                  # decimated samples dropped at each end
 
 
 # =============================================================================
@@ -187,22 +191,119 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     return res, net
 
 
+def _factors(q):
+    """q as a product of primes, smallest first."""
+    out, f = [], 2
+    while q > 1:
+        while q % f == 0:
+            out.append(f)
+            q //= f
+        f += 1
+    return out
+
+
+def decimated(time, u, y, q, trim=PAIR_TRIM):
+    """The record at 1/q of its sample rate: low-pass filtered with no
+    phase shift, in stages, and every q-th sample kept. The filter is not
+    right within a few samples of each end, so `trim` decimated samples are
+    dropped there. Returns time, u, y."""
+    from scipy.signal import decimate
+    q = int(q)
+    y = np.asarray(y, float)
+    u = np.asarray(u, float).reshape(len(y), -1)
+
+    def dec(x):
+        if x.shape[1] == 0:
+            return x[::q]
+        for f in _factors(q):
+            x = decimate(x, f, ftype='fir', axis=0, zero_phase=True)
+        return x
+    t = np.asarray(time, float)[::q]
+    keep = slice(trim, len(t) - trim)
+    return t[keep], dec(u)[keep], dec(y)[keep]
+
+
+def slow_settings(settings):
+    """The settings of the second model of a pair: the same fit on the
+    decimated copy, with its own lags and the spans in samples divided by
+    the decimation."""
+    s = {**DEFAULTS, **settings}
+    q = int(s['slow_decimate'])
+    s.update(lags=int(s['slow_lags']), far_lags=(), slow_decimate=0,
+             stride=max(1, int(s['stride']) // q),
+             average=max(16, int(s['average']) // q))
+    s.pop('model_path', None)
+    return s
+
+
+def fit_pair(u, y, fs, verbose=True, **settings):
+    """Two models of one record, for a slow mode beside a fast one.
+
+    The first is fit_and_linearise as it stands; give it few lags, and it
+    follows the fast mode and how that mode moves within the slow cycle.
+    The second is the same fit on a copy decimated by `slow_decimate`, with
+    `slow_lags` lags (about 12 samples per cycle of the slow mode and 16
+    lags worked on the dumbbell ringdowns); it gives the slow mode, its
+    drift and its harmonics, and cannot see anything above its own half
+    sample rate. The two are read together.
+
+    Returns res, net, res_slow, net_slow. res_slow['decimate'] is the
+    factor; its record is decimated(time, u, y, factor)."""
+    q = int({**DEFAULTS, **settings}['slow_decimate'])
+    if q < 2:
+        raise ValueError('fit_pair needs slow_decimate of 2 or more')
+    y = np.asarray(y, float)
+    free = bool({**DEFAULTS, **settings}['response_only'])
+    uu = np.zeros((len(y), 0)) if free or u is None else u
+    _, ud, yd = decimated(np.arange(len(y)), uu, y, q)
+    if len(yd) < 500:
+        raise ValueError(f'Decimated by {q}, the record has {len(yd)} '
+                         f'samples; the slow model needs 500 at least.')
+    say = print if verbose else (lambda *a, **k: None)
+    say('Pair of models, first: the record as it is', flush=True)
+    res, net = fit_and_linearise(u, y, fs, verbose=verbose, **settings)
+    say(f'Pair of models, second: decimated by {q} to {fs / q:g} Hz',
+        flush=True)
+    res_s, net_s = fit_and_linearise(ud, yd, fs / q, verbose=verbose,
+                                     **slow_settings(settings))
+    res_s['decimate'], res_s['trim'] = q, PAIR_TRIM
+    return res, net, res_s, net_s
+
+
+def split_pair(res):
+    """The result arrays of a fit, as (first model, second model); the
+    second is None when one model was fitted."""
+    fast = {k: v for k, v in res.items() if not k.startswith(SLOW)}
+    slow = {k[len(SLOW):]: v for k, v in res.items() if k.startswith(SLOW)}
+    return fast, (slow or None)
+
+
 def _main(job, out):
     with np.load(job, allow_pickle=False) as z:
         u, y, fs = z['u'], z['y'], float(z['fs'])
         settings = json.loads(str(z['settings']))
-    res, net = fit_and_linearise(u, y, fs, **settings)
-    np.savez(out, **res)
     model_path = settings.get('model_path')
+    nets = {}
+    if int(settings.get('slow_decimate', 0)) > 1:
+        res, nets[''], res_s, nets['_slow'] = fit_pair(u, y, fs, **settings)
+        res.update({SLOW + k: v for k, v in res_s.items()})
+    else:
+        res, nets[''] = fit_and_linearise(u, y, fs, **settings)
+    np.savez(out, **res)
     if model_path:
         import torch
-        torch.save(net, model_path)
-        print(f'Model saved to {model_path}')
+        for tag, net in nets.items():
+            mp = Path(model_path)
+            mp = mp.with_name(mp.stem + tag + mp.suffix)
+            torch.save(net, mp)
+            print(f'Model saved to {mp}')
 
 
 def fit_in_subprocess(u, y, fs, on_line=print, stop=None, **settings):
     """fit_and_linearise in a child process. on_line gets each line the fit
-    prints; stop() returning True ends it. Returns the result dict."""
+    prints; stop() returning True ends it. Returns the result dict. With
+    slow_decimate of 2 or more a pair is fitted (see fit_pair), and
+    split_pair separates the two results."""
     with tempfile.TemporaryDirectory() as d:
         job, out = Path(d) / 'job.npz', Path(d) / 'result.npz'
         np.savez(job, u=np.asarray(u, float), y=np.asarray(y, float),
@@ -323,8 +424,11 @@ class NetworkRun(CVARun):
             lags = f"{len(d)} lags at {', '.join(map(str, d))} samples back"
         else:
             lags = f"{int(r['lags'])} lags"
+        q = int(r.get('decimate', 0))
         return (f"neural network, {lags}, {how}; {where}"
-                + ('; responses only, no input' if free else ''))
+                + ('; responses only, no input' if free else '')
+                + (f'; slow model of a pair, on a copy decimated by {q} '
+                   f'to {self.fs:g} Hz' if q > 1 else ''))
 
     def plot_iterated_prediction(self, channel=0, iter_K=10, iter_stride=100,
                                  reanchor=True, save_path=None, dpi=150):
