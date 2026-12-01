@@ -1,0 +1,10 @@
+training: 60 s, stretch rms 1.02e-07, peak 4.84e-07
+fitted in 397 s; one step: linear 0.1052, network 0.0124
+burst level  0.3 seed 11: peak stretch 4.80e-08; whole 0.5 s run alone, error: linear 0.586, network 0.045
+burst level  0.3 seed 12: peak stretch 6.28e-08; whole 0.5 s run alone, error: linear 0.659, network 0.035
+burst level  1.0 seed 11: peak stretch 1.53e-07; whole 0.5 s run alone, error: linear 0.500, network 0.031
+burst level  1.0 seed 12: peak stretch 1.93e-07; whole 0.5 s run alone, error: linear 0.503, network 0.021
+burst level  2.0 seed 11: peak stretch 2.64e-07; whole 0.5 s run alone, error: linear 0.371, network 0.026
+burst level  2.0 seed 12: peak stretch 3.15e-07; whole 0.5 s run alone, error: linear 0.366, network 0.018
+burst level  4.0 seed 11: peak stretch 4.14e-07; whole 0.5 s run alone, error: linear 0.542, network 0.051
+burst level  4.0 seed 12: peak stretch 4.37e-07; whole 0.5 s run alone, error: linear 0.526, network 0.088

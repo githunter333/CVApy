@@ -1,0 +1,6 @@
+linear, low-level record   pass 0: model fit 0.058; on the chain: mass 6 error 0.769, peak stretch 3.75e-07, drive peak 11.67
+linear, low-level record   pass 1: model fit 0.065; on the chain: mass 6 error 1.364, peak stretch 4.49e-07, drive peak 14.91
+linear, low-level record   pass 2: model fit 0.102; on the chain: mass 6 error 2.391, peak stretch 5.83e-07, drive peak 15.52
+network                    pass 0: model fit 0.066; on the chain: mass 6 error 0.102, peak stretch 3.80e-07, drive peak 13.25
+network                    pass 1: model fit 0.039; on the chain: mass 6 error 0.058, peak stretch 3.64e-07, drive peak 17.61
+network                    pass 2: model fit 0.041; on the chain: mass 6 error 0.056, peak stretch 3.56e-07, drive peak 20.20

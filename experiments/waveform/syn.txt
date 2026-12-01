@@ -1,0 +1,6 @@
+linear, low-level record   pass 0: model fit 0.121; on the chain: mass 6 error 0.892, peak stretch 5.54e-07, drive peak 18.53
+  x = Ad @ x + Bu * ui + Bg * (k3 * d * d * d)
+linear, low-level record   pass 1: model fit 0.092; on the chain: mass 6 error nan, peak stretch nan, drive peak 22.94
+network                    pass 0: model fit 0.145; on the chain: mass 6 error 0.219, peak stretch 4.92e-07, drive peak 19.94
+network                    pass 1: model fit 0.105; on the chain: mass 6 error 0.148, peak stretch 5.57e-07, drive peak 22.77
+network                    pass 2: model fit 0.080; on the chain: mass 6 error 0.101, peak stretch 5.52e-07, drive peak 23.05

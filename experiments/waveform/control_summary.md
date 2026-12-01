@@ -1,0 +1,111 @@
+---
+title: "Producing a desired transient on a nonlinear system through a network model"
+author: "Norman Hunter / Claude"
+date: "1 December 2026"
+---
+
+# Summary
+
+A network model fitted to a random record of a nonlinear structure can be used to find the drive that produces a desired transient. Tried on a simulated six-mass chain with a cubic spring, the drive found through the network reproduces a strongly nonlinear transient to 2% on the first try and to the noise floor after one or two corrections. Drives found through linear models miss by 30 to 125% at that level, and correcting them from the measured error does not converge.
+
+- **Question:** how hard is it to use the CVApy network models to produce a given transient waveform?
+- **Answer:** the method took a few hours to build and worked on the first system tried. The model is the hard part: it must run alone for the whole transient and must have seen the amplitudes the target needs.
+- **Scope:** simulation only, one smooth nonlinearity, low noise. Nothing is in CVApy yet; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
+
+# The system
+
+The program that made the r6dof records is not on this machine, so those records could not be given a new drive. A stand-in of the same kind was used.
+
+- Six unit masses in a chain from ground, as in `cva_sim.py`. Modes from 100 to 806 Hz, damping 2% at 300 Hz and in proportion to frequency.
+- Force on mass 1, accelerations at all six masses, 2500 Hz. The force is held over each sample.
+- The spring between masses 4 and 5 has a hardening cubic term. The cubic force is 10% of the linear force at a stretch of 1e-7.
+- The control point is mass 6, on the far side of the cubic spring from the drive.
+
+# The model
+
+- **Training record:** 60 s of random force. The level is redrawn every half second between 0.1 and 1.5, and 15% of the half seconds are silent so that free decays are seen. Noise of 0.5% of each channel's rms is added. Spring stretch: rms 1.0e-7, peak 4.8e-7.
+- **Form:** the next sample of all six responses from the last 4 samples of the responses and of the force, and the force now. A linear part by least squares plus a network (3 layers of 128) on what the linear part leaves, then tuned over 10 steps of its own predictions. This is the unchanged `cva_nn.NarxModel`; the fit took about 7 minutes.
+- **Linear models for comparison:** the linear part alone fitted to the same record, and a linear model fitted to a separate 20 s record at a tenth of the level, as a conventional low-level characterisation would give.
+
+| | Linear, same record | Network |
+|---|---|---|
+| One step ahead | 10.5% | 1.2% |
+| Run alone over a whole unseen 0.5 s burst (8 bursts, levels 0.3 to 4) | 36 to 66% | 2 to 9% |
+
+Table: Model error as a share of the response rms.
+
+The second row is the one that matters here. Eight lags gave the same figures as four.
+
+# Finding the drive
+
+1. The force history over the 0.5 s transient (1250 samples) is the unknown.
+2. The model is started from rest and run on its own predictions under that force.
+3. The cost is the mean squared error at mass 6 as a share of the desired waveform, plus a small penalty on drive size (1e-4).
+4. The force is adjusted by L-BFGS, with the gradient taken back through the whole run. A solve takes about 8 s for a linear model and 16 s for the network.
+
+The same solver is used for every model, so the comparison is between models only.
+
+**Correction from the measured error.** The drive is applied to the chain with 0.5% measurement noise. The next solve asks the model for its own last response plus the measured error, starting from the last drive. The model then only has to give the right change in response for a change in drive. The corrections here are at full gain.
+
+# Results: a target made by the chain
+
+The desired waveform is the chain's own response at mass 6 to a 0.06 s burst of 60 to 800 Hz force, so an exact drive exists and is known. At 1× level the cubic term changes the response at mass 6 by 12%; at 4× by 66%.
+
+| Model used to find the drive | 1× first try | 1× after 3 corrections | 4× first try | 4× after 3 corrections |
+|---|---|---|---|---|
+| Linear, low-level record | 12% | 0.7% | 125% | diverges |
+| Linear, same record | 55% | diverges | 31% | 49% |
+| Network | 2.5% | 0.7% | 2.1% | 0.7% |
+
+Table: Error at mass 6 on the chain, as a share of the desired rms.
+
+- The network's result does not depend on level, and after corrections it sits at the noise floor.
+- With the network at 4×, the other five masses are within 1.5% of their values under the true drive, and the drive found is within 6% of the true one (14% on the first try).
+- The low-level linear model is good where the chain is nearly linear and converges there. At 4× its drive overshoots and each correction makes it worse.
+- The linear model from the same record is an average over levels and is right at none of them.
+
+![Desired waveform at mass 6 (black), achieved on the chain (colour) and error (red, shifted down), first try. Left: drive from the low-level linear model. Right: drive from the network. Rows: chain-made target at 1×, at 4×, and a hand-made target.](waveform_compare.png){width=6.5in}
+
+![The 4× case with the drives. Third panel: the force that made the desired waveform, and the forces found through the low-level linear model and the network.](waveform_cubic_chain.png){width=6.3in}
+
+# Results: a hand-made target
+
+A waveform the chain did not produce: four decaying sines at 90, 160, 310 and 520 Hz at mass 6, starting suddenly at 0.02 s.
+
+| Peak of target | Model | First try | After 1 correction | After 2 corrections |
+|---|---|---|---|---|
+| Half the 4× target's | Network | 10.2% | 5.8% | 5.6% |
+| Half the 4× target's | Linear, low-level | 77% | 136% | 239% |
+| Equal to the 4× target's | Network | 22% | 15% | 10% |
+| Equal to the 4× target's | Linear, low-level | 89% | diverges | |
+
+Table: Error at mass 6 on the chain for the hand-made target.
+
+- The network model itself matches this target only to 4 to 7%, so part of the error is that the shape is hard to reach from a force on mass 1.
+- The drives peak at 13 to 20, against about 5 in the training record, and at full amplitude the spring stretch reaches 5.5e-7, past the 4.8e-7 seen in training. The network is being used outside what it was fitted on, and the result degrades but does not fail.
+
+# Cautions
+
+- One smooth nonlinearity, 0.5% noise, and a training record that covered the amplitude range. A joint with hysteresis or impacts will be harder to model.
+- One training run and one target per case.
+- The corrections were at full gain. A reduced gain, as a controller would use, might keep the linear models from diverging, so the comparison after corrections is harsh on them. The first-try figures do not depend on this.
+- The chain-made target is reachable by construction. The hand-made target shows what happens when it may not be.
+- The simulator overflows at stretches well past the trained range; that is how the linear runs at 4× ended.
+- All six responses were given to the model. With fewer measured responses the model would need more lags.
+
+# What a test on hardware would need
+
+- **Records with a measured drive** covering the amplitude range of the target, at changing level and with some decays. Hammer taps and responses-only field records will not do.
+- **A model that runs alone** for the length of the transient. This is the check to make before any drive is computed. On the dumbbell ringdowns no setting yet gives that.
+- **Limits on the drive**, in level and bandwidth, so the solver cannot leave the range the model was fitted on. A check of the predicted responses against the training range would serve.
+- **Corrections at reduced gain**, and a rule for stopping when the error stops falling.
+
+# Next steps
+
+- A harder nonlinearity on the same chain: the bilinear joint already in `cva_sim.py`, or a dead zone.
+- More noise, fewer measured responses, and a shorter training record.
+- Reduced-gain corrections, for a fair comparison with the linear models.
+- Several control points with several drives.
+- If these hold, a module in CVApy and a trial on shaker data.
+
+Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_plot.py`, `wf_plot2.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.
