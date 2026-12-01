@@ -469,6 +469,202 @@ class NetworkWorker(QObject):
             sys.stdout = saved_stdout
 
 
+class LadderWorker(QObject):
+    """Fits the ladder of models (cva_ladder) in a separate process and
+    finds the poles its runs agree on."""
+
+    done   = Signal(object)              # dict: lad, con, trk, title, names
+    failed = Signal(str)
+
+    def __init__(self, time, inputd, datout, fs, settings, agree, title,
+                 names, n_runs):
+        super().__init__()
+        self.data = (time, inputd, datout, fs)
+        self.settings, self.agree = settings, agree
+        self.title, self.names, self.n_runs = title, names, max(1, n_runs)
+        self.lines = deque()
+        self.status = (0, 'Ladder …')
+        self._stop = False
+        self._seen = 0
+
+    def request_stop(self):
+        self._stop = True
+
+    def _line(self, line):
+        self.lines.append(line)
+        if line.strip().startswith('rung'):
+            self._seen += 1
+            self.status = (min(95, int(95 * self._seen / self.n_runs)),
+                           f'Ladder — run {self._seen} of {self.n_runs}')
+
+    @Slot()
+    def execute(self):
+        from cva_ladder import (consensus, describe, ladder_in_subprocess,
+                                tracks)
+        time, inputd, datout, fs = self.data
+        try:
+            lad = ladder_in_subprocess(inputd, datout, fs, on_line=self._line,
+                                       stop=lambda: self._stop, time=time,
+                                       **self.settings)
+            self.status = (97, 'Ladder — agreement between the runs')
+            con = consensus(lad, **self.agree)
+            trk = tracks(con)
+            self.lines.extend(describe(lad, trk))
+            self.status = (100, 'Complete')
+            self.done.emit(dict(lad=lad, con=con, trk=trk, title=self.title,
+                                names=self.names))
+        except InterruptedError as e:
+            self.lines.append(f'\n*** {e} ***')
+            self.status = (0, 'Stopped')
+            self.done.emit(None)
+        except Exception:
+            self.failed.emit(traceback.format_exc())
+
+
+class LadderDialog(QDialog):
+    """Settings for the ladder of models."""
+
+    def __init__(self, parent, n_samples, fs, measured_input=True,
+                 n_free=None):
+        """n_free: samples left once the excitation has stopped, which is
+        the window of a responses-only ladder."""
+        super().__init__(parent)
+        self.setWindowTitle('Ladder of Models')
+        self._n_all, self._fs = n_samples, fs
+        self._n_free = n_samples if n_free is None else n_free
+        lay = QVBoxLayout(self)
+        note = QLabel(
+            'The analysis window is fitted at the full sample rate and at '
+            'each halving of it, with a few lags. Each rate keeps only the '
+            'poles with a moderate number of samples per cycle, and the '
+            'page shows the poles that the runs agree on in frequency and '
+            'shape, along time. No lags or sample rate need be chosen for '
+            'the record.')
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        f = QFormLayout()
+        self.lags = QLineEdit('3, 4')
+        self.lags.setToolTip('Lag counts fitted at every sample rate.')
+        self.window = QSpinBox()
+        self.window.setRange(40, 100000)
+        self.window.setValue(240)
+        self.window.setToolTip(
+            'Samples in the sliding window at every rate, so the window of '
+            'a slow rate is long in time. A rate is used only if the '
+            'record holds four windows at it.')
+        self.pc_lo = QDoubleSpinBox()
+        self.pc_lo.setRange(2.5, 50)
+        self.pc_lo.setValue(5)
+        self.pc_hi = QDoubleSpinBox()
+        self.pc_hi.setRange(6, 400)
+        self.pc_hi.setValue(20)
+        self.times = QSpinBox()
+        self.times.setRange(10, 1000)
+        self.times.setValue(80)
+        self.tol = QDoubleSpinBox()
+        self.tol.setRange(0.1, 20)
+        self.tol.setValue(3)
+        self.tol.setSuffix(' %')
+        self.mac = QDoubleSpinBox()
+        self.mac.setRange(0, 1)
+        self.mac.setSingleStep(0.05)
+        self.mac.setValue(0.7)
+        self.free = QCheckBox('responses only (free decay, no input)')
+        self.free.setToolTip(
+            'Models of the responses alone, fitted from after the '
+            'excitation has stopped.')
+        self.net = QCheckBox('network at each rate (slow; needs PyTorch)')
+        self.net.setToolTip(
+            'Fit the network once at each rate, with errors weighed by '
+            'level, and read its secant model over the window, in place '
+            'of a linear fit to each window. About a minute for ten runs '
+            'of a few thousand samples.')
+        self.epochs = QSpinBox()
+        self.epochs.setRange(5, 2000)
+        self.epochs.setValue(120)
+        f.addRow('lags at each rate', self.lags)
+        f.addRow('window (samples)', self.window)
+        f.addRow('fewest samples per cycle', self.pc_lo)
+        f.addRow('most samples per cycle', self.pc_hi)
+        f.addRow('times along the record', self.times)
+        f.addRow('same pole: frequency within', self.tol)
+        f.addRow('same pole: shape agreement (MAC)', self.mac)
+        f.addRow(self.free)
+        f.addRow(self.net)
+        f.addRow('network training epochs', self.epochs)
+        lay.addLayout(f)
+        self.cost = QLabel()
+        self.cost.setWordWrap(True)
+        lay.addWidget(self.cost)
+        if not measured_input:
+            self.free.setChecked(True)
+            self.free.setEnabled(False)
+        self.epochs.setEnabled(False)
+        self.net.toggled.connect(self.epochs.setEnabled)
+        self.free.toggled.connect(self._refresh)
+        for w in (self.window, self.pc_lo, self.pc_hi):
+            w.valueChanged.connect(self._refresh)
+        self.lags.textChanged.connect(self._refresh)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText('Run')
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        self._ok = bb.button(QDialogButtonBox.Ok)
+        lay.addWidget(bb)
+        self._refresh()
+
+    @property
+    def _n(self):
+        return self._n_free if self.free.isChecked() else self._n_all
+
+    def lag_counts(self):
+        """The lag counts typed; raises ValueError if they cannot be read."""
+        out = sorted({int(v) for v in
+                      self.lags.text().replace(',', ' ').split()})
+        if not out or min(out) < 2 or max(out) > 64:
+            raise ValueError('lags must be whole numbers from 2 to 64')
+        return tuple(out)
+
+    def factors(self):
+        from cva_ladder import rung_factors
+        return rung_factors(self._n, self.lag_counts(), self.window.value())
+
+    def _refresh(self, *_):
+        try:
+            q = self.factors()
+        except ValueError as e:
+            self.cost.setText(str(e))
+            self._ok.setEnabled(False)
+            return
+        if not q:
+            self.cost.setText(
+                f'The window ({self._n} samples) is too short for four '
+                f'windows of {self.window.value()} samples.')
+            self._ok.setEnabled(False)
+            return
+        self._ok.setEnabled(True)
+        rates = ', '.join(f'{self._fs / v:g}' for v in q)
+        lo = self._fs / q[-1] / self.pc_hi.value()
+        hi = self._fs / q[0] / 2.5
+        self.cost.setText(
+            f'{len(q)} rates: {rates} Hz, {len(self.lag_counts())} lag '
+            f'counts each. Modes from about {lo:.3g} to {hi:.4g} Hz can be '
+            f'found; a slower mode needs a longer window.')
+
+    def settings(self):
+        """(settings for ladder(), settings for consensus(), responses
+        only, number of runs)."""
+        lags = self.lag_counts()
+        st = dict(lags=lags, window=self.window.value(),
+                  per_cycle=(self.pc_lo.value(), self.pc_hi.value()),
+                  n_times=self.times.value(), network=self.net.isChecked())
+        if st['network']:
+            st['epochs'] = self.epochs.value()
+        agree = dict(tol=self.tol.value() / 100.0, mac_min=self.mac.value())
+        return (st, agree, self.free.isChecked(),
+                len(self.factors()) * len(lags))
+
+
 class NetworkDialog(QDialog):
     """Settings for the neural network fit."""
 
@@ -535,10 +731,19 @@ class NetworkDialog(QDialog):
                                 'network is fitted to. The free-run error '
                                 'is measured on the rest.')
         self.average = spin(int(neighbors), 16, 1000000,
-                            'Samples the network\'s slopes are averaged '
-                            'over for each local model. Starts at the '
-                            'sweep\'s neighbors, which makes the two '
+                            'Samples each local model is read from. Starts '
+                            'at the sweep\'s neighbors, which makes the two '
                             'comparable.')
+        self.reading = QComboBox()
+        self.reading.addItems(['secant: linear fit to the network there',
+                               'tangent: the network\'s slopes, averaged'])
+        self.reading.setToolTip(
+            'Secant: a linear model fitted to the network\'s predictions '
+            'over the span. Its poles are the frequencies the response '
+            'oscillates at, as a model fitted to that window gives. '
+            'Tangent: the network\'s slopes averaged over the span, which '
+            'overstates a shift of frequency with amplitude (about twofold '
+            'for a cubic spring).')
         self.stride = spin(self._random[1], 1, 1000000, 'Samples between '
                            'local models.')
         self.skip = spin(10, 0, 100000, 'Responses only: samples left out '
@@ -576,7 +781,8 @@ class NetworkDialog(QDialog):
         f.addRow('training epochs', self.epochs)
         f.addRow('tuning epochs', self.tune_epochs)
         f.addRow('fit to the first', self.fit_pct)
-        f.addRow('average slopes over (samples)', self.average)
+        f.addRow('local model over (samples)', self.average)
+        f.addRow('local model read as', self.reading)
         f.addRow('stride between local models', self.stride)
         lay.addLayout(f)
         self.cost = QLabel()
@@ -658,6 +864,8 @@ class NetworkDialog(QDialog):
                     tune_epochs=self.tune_epochs.value(),
                     fit_fraction=self.fit_pct.value() / 100.0,
                     average=self.average.value(),
+                    reading=('secant' if self.reading.currentIndex() == 0
+                             else 'tangent'),
                     stride=self.stride.value(),
                     transient=self.kind.currentIndex() == 1,
                     response_only=self.free.isChecked(),
@@ -1511,7 +1719,15 @@ class MainWindow(QMainWindow):
             'plots for it in tabs marked NN. Needs PyTorch.')
         self.btn_nn.setEnabled(False)
         self.btn_nn.clicked.connect(self.start_network)
+        self.btn_lad = QPushButton('Ladder of Models …')
+        self.btn_lad.setToolTip(
+            'Fit the loaded record at the full sample rate and at each '
+            'halving of it, and show the poles the runs agree on, along '
+            'time, on a page named Ladder.')
+        self.btn_lad.setEnabled(False)
+        self.btn_lad.clicked.connect(self.start_ladder)
         self._sp_res = None
+        self._lad = None             # the last ladder: lad, con, trk, ...
 
         btns = QGridLayout()
         btns.addWidget(self.btn_preview, 0, 0)
@@ -1520,7 +1736,8 @@ class MainWindow(QMainWindow):
         btns.addWidget(self.btn_nl, 1, 1)
         btns.addWidget(self.btn_nn, 2, 0)
         btns.addWidget(self.btn_spectra, 2, 1)
-        btns.addWidget(self.btn_stop, 3, 0, 1, 2)
+        btns.addWidget(self.btn_lad, 3, 0)
+        btns.addWidget(self.btn_stop, 3, 1)
 
         left = QWidget()
         ll = QVBoxLayout(left)
@@ -1596,6 +1813,9 @@ class MainWindow(QMainWindow):
         a = QAction('Regenerate Plots', self)
         a.triggered.connect(self.build_figures)
         m.addAction(a)
+        a = QAction('Ladder of Models …', self)
+        a.triggered.connect(self.start_ladder)
+        m.addAction(a)
 
     # ------------------------------------------------------------------
     @Slot(str)
@@ -1642,6 +1862,7 @@ class MainWindow(QMainWindow):
         if self.run_obj is None:
             return
         self.btn_nn.setEnabled(False)
+        self.btn_lad.setEnabled(False)
         self.btn_nl.setEnabled(False)
         self.btn_plots.setEnabled(False)
         self.statusBar().showMessage(
@@ -1704,9 +1925,11 @@ class MainWindow(QMainWindow):
         self.run_obj, self.clust_obj, self.ms_obj = run, None, None
         self._nl_res = None
         self.nn_run = self.nn_clust = self.nn_ms = self.nn_slow = None
+        self._lad = None
         self.btn_plots.setEnabled(True)
         self.btn_nl.setEnabled(run.inputd is not None)
         self.btn_nn.setEnabled(run.inputd is not None)
+        self.btn_lad.setEnabled(run.inputd is not None)
         self.progress.setValue(0)
         self.build_figures()
         # after build_figures, which writes its own status line
@@ -1760,6 +1983,7 @@ class MainWindow(QMainWindow):
         self.btn_preview.setEnabled(False)
         self.btn_plots.setEnabled(False)
         self.btn_nn.setEnabled(False)
+        self.btn_lad.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.progress.setValue(0)
 
@@ -1802,6 +2026,7 @@ class MainWindow(QMainWindow):
                   and self.run_obj.inputd is not None)
         self.btn_nl.setEnabled(has_in)
         self.btn_nn.setEnabled(has_in)
+        self.btn_lad.setEnabled(has_in)
 
     @Slot(object, object, object)
     def on_done(self, run, clust, ms):
@@ -1891,7 +2116,7 @@ class MainWindow(QMainWindow):
         self.append_log('  ' + ', '.join(steps))
         self.append_log('=' * 62)
         for b in (self.btn_run, self.btn_preview, self.btn_plots,
-                  self.btn_nl, self.btn_nn):
+                  self.btn_nl, self.btn_nn, self.btn_lad):
             b.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.progress.setValue(0)
@@ -1995,7 +2220,7 @@ class MainWindow(QMainWindow):
         if st['average'] >= m.sum() // 2:
             QMessageBox.warning(
                 self, 'Averaging span too long',
-                'The slopes would be averaged over more than half the '
+                'Each local model would be read from more than half the '
                 'window. Shorten the span.')
             return
         q = int(st['slow_decimate'])
@@ -2018,7 +2243,7 @@ class MainWindow(QMainWindow):
                                          for k, v in st.items()))
         self.append_log('=' * 62)
         for b in (self.btn_run, self.btn_preview, self.btn_plots,
-                  self.btn_nl, self.btn_nn):
+                  self.btn_nl, self.btn_nn, self.btn_lad):
             b.setEnabled(False)
         self.btn_stop.setEnabled(True)
         self.progress.setValue(0)
@@ -2047,6 +2272,113 @@ class MainWindow(QMainWindow):
             self.append_log('\n' + slow[0].describe())
             self.append_log(repr(slow[1]))
         self.build_figures(select=self.NN_PREFIX + 'Free run')
+
+    # ------------------------------------------------------------------
+    # ladder of models (cva_ladder): the poles several runs agree on
+    # ------------------------------------------------------------------
+    LADDER_TAB = 'Ladder'
+
+    def start_ladder(self):
+        """Fit the ladder to the loaded record over the analysis window."""
+        if self.thread is not None:
+            return
+        run = self.run_obj
+        if run is None or run.datout is None or run.inputd is None:
+            QMessageBox.information(
+                self, 'No record',
+                'Load a record first.')
+            return
+        try:
+            p = self.params.values()
+        except ValueError as e:
+            QMessageBox.warning(self, 'Check parameters', str(e))
+            return
+        t = np.asarray(run.time, float)
+        lo = t[0] if p['t_start'] is None else p['t_start']
+        hi = t[-1] if p['t_end'] is None else p['t_end']
+        m = (t >= lo) & (t <= hi)
+        U_all = np.asarray(run.inputd, float).reshape(len(t), -1)
+        measured = not (run.meta or {}).get('assumed_impulse', False)
+        # the dialog shows the rates for the window as it stands; a
+        # responses-only fit starts later, so the window is settled first
+        # only where there is no choice
+        a = np.abs(U_all).max(axis=1)
+        acting = (np.nonzero(m & (a > 0.01 * a[m].max()))[0]
+                  if m.any() and a[m].max() > 0 else np.array([], int))
+        after = m & (np.arange(len(t)) > (acting[-1] if acting.size else -1))
+        dlg = LadderDialog(self, int(m.sum()), float(run.fs),
+                           measured_input=measured, n_free=int(after.sum()))
+        if dlg.exec() != QDialog.Accepted:
+            return
+        try:
+            st, agree, free, n_runs = dlg.settings()
+        except ValueError as e:
+            QMessageBox.warning(self, 'Check the ladder settings', str(e))
+            return
+        if st['network']:
+            import importlib.util
+            if importlib.util.find_spec('torch') is None:
+                QMessageBox.warning(
+                    self, 'PyTorch not installed',
+                    'The network needs PyTorch:\n\n    pip install torch')
+                return
+        if free:
+            if acting.size > 0.01 * m.sum() and measured:
+                QMessageBox.warning(
+                    self, 'The excitation acts throughout',
+                    'A responses-only ladder is for a free decay. This '
+                    'window has excitation all along it.')
+                return
+            m = after
+        from cva_ladder import rung_factors
+        if not rung_factors(int(m.sum()), st['lags'], st['window']):
+            QMessageBox.warning(
+                self, 'Window too short',
+                f'The window holds {int(m.sum())} samples; the ladder '
+                f'needs four windows of {st["window"]} samples.')
+            return
+        n_runs = len(rung_factors(int(m.sum()), st['lags'],
+                                  st['window'])) * len(st['lags'])
+        U = None if free else U_all[m]
+        Y = np.asarray(run.datout, float)[m]
+        names = list(getattr(run, 'out_names', None) or [])
+        if len(names) != Y.shape[1]:
+            names = None
+
+        self._fail_title = 'Ladder failed'
+        self.append_log('\n' + '=' * 62)
+        self.append_log(f'  Ladder of models — {t[m][0]:.4f} to '
+                        f'{t[m][-1]:.4f} s, {int(m.sum())} samples, '
+                        f'{Y.shape[1]} responses'
+                        + (', responses only' if free else ''))
+        self.append_log('  ' + ', '.join(f'{k}={v}' for k, v in
+                                         {**st, **agree}.items()))
+        self.append_log('=' * 62)
+        for b in (self.btn_run, self.btn_preview, self.btn_plots,
+                  self.btn_nl, self.btn_nn, self.btn_lad):
+            b.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+        self.progress.setValue(0)
+
+        self.thread = QThread(self)
+        self.worker = LadderWorker(t[m], U, Y, float(run.fs), st, agree,
+                                   Path(p['data_file']).stem, names, n_runs)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.execute)
+        self.worker.done.connect(self.on_ladder_done)
+        self.worker.failed.connect(self.on_failed)
+        self._last_status = None
+        self._poll.start()
+        self.thread.start()
+
+    @Slot(object)
+    def on_ladder_done(self, result):
+        self._teardown_thread()
+        self.btn_plots.setEnabled(self.run_obj is not None)
+        if result is None:
+            return
+        self._lad = result
+        self.build_figures(select=self.LADDER_TAB)
 
     # ------------------------------------------------------------------
     def _model_jobs(self, run, clust, ms, p, prefix=''):
@@ -2191,6 +2523,18 @@ class MainWindow(QMainWindow):
                                     + traceback.format_exc())
             if self._sp_res is not None:
                 self._show_spectra_tab(front=False)
+            if self._lad is not None:
+                try:
+                    from cva_ladder import plot_ladder
+                    L = self._lad
+                    fig = plot_ladder(L['lad'], L['con'], L['trk'],
+                                      L['title'], channels=L['names'],
+                                      dpi=p['dpi'])
+                    self._figs.append(fig)
+                    self.tabs.addTab(FigureTab(fig), self.LADDER_TAB)
+                except Exception:
+                    self.append_log('[plot] ladder page failed:\n'
+                                    + traceback.format_exc())
             if select:
                 for i in range(self.tabs.count()):
                     if self.tabs.tabText(i) == select:

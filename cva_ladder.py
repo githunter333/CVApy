@@ -32,6 +32,12 @@ orders, and along time.
 """
 from __future__ import annotations
 
+import pickle
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
 import numpy as np
 
 # scikit-learn before PyTorch (cva_nn): see the note in cva_nn_run
@@ -40,7 +46,8 @@ import sklearn.cluster  # noqa: F401
 from cva_nn import NarxModel
 from cva_nn_run import decimated, PAIR_TRIM
 
-__all__ = ['ladder', 'consensus', 'tracks', 'plot_ladder', 'rung_factors']
+__all__ = ['ladder', 'consensus', 'tracks', 'plot_ladder', 'rung_factors',
+           'ladder_in_subprocess', 'describe']
 
 
 def rung_factors(n, lags, window, min_windows=4):
@@ -266,7 +273,8 @@ def tracks(con, times=None, tol=0.06, min_share=0.2):
     return sorted(done, key=lambda tr: np.median(tr['freq']))
 
 
-def plot_ladder(lad, con, trk=None, title='', channels=None, fig=None):
+def plot_ladder(lad, con, trk=None, title='', channels=None, fig=None,
+                dpi=None):
     """The consensus display: the ladder (every run's poles, pooled over
     time, with each rung's band), the agreed poles along time with their
     spread, their damping, and the shape of each mode."""
@@ -274,7 +282,7 @@ def plot_ladder(lad, con, trk=None, title='', channels=None, fig=None):
     from matplotlib.lines import Line2D
     trk = tracks(con) if trk is None else trk
     times, runs, n_out = lad['times'], lad['runs'], lad['n_out']
-    fig = fig or plt.figure(figsize=(14, 10))
+    fig = fig or plt.figure(figsize=(14, 10), dpi=dpi)
     g = fig.add_gridspec(2, 3, width_ratios=(1.0, 1.5, 0.8))
     a_lad = fig.add_subplot(g[:, 0])
     a_f = fig.add_subplot(g[0, 1])
@@ -372,3 +380,60 @@ def plot_ladder(lad, con, trk=None, title='', channels=None, fig=None):
                  f'rung)', fontsize=11)
     fig.tight_layout()
     return fig
+
+
+def describe(lad, trk):
+    """The modes found, as lines of text."""
+    kind = 'network' if lad['network'] else 'linear fits to a sliding window'
+    out = [f"Ladder: {len(lad['runs'])} runs ({kind}), "
+           f"{lad['runs'][0]['fs']:g} down to {lad['runs'][-1]['fs']:g} Hz; "
+           f"{len(trk)} modes agreed"]
+    n = len(lad['times'])
+    for tr in trk:
+        k = max(1, min(5, len(tr['freq']) // 2))
+        out.append(
+            f"  {np.median(tr['freq']):10.4g} Hz "
+            f"({tr['freq'][:k].mean():.4g} -> {tr['freq'][-k:].mean():.4g}), "
+            f"damping {100 * np.median(tr['zeta']):.2f}%, "
+            f"at {len(tr['index'])} of {n} times, "
+            f"runs {np.median(tr['n']):.0f} of {np.median(tr['of']):.0f}, "
+            f"spread {np.median(tr['f_hi'] - tr['f_lo']):.3g} Hz")
+    return out
+
+
+def ladder_in_subprocess(u, y, fs, on_line=print, stop=None, **settings):
+    """ladder() in a child process (the network needs PyTorch, which is kept
+    out of the GUI's process). on_line gets each line printed; stop()
+    returning True ends it. Returns the ladder dict."""
+    with tempfile.TemporaryDirectory() as d:
+        job, out = Path(d) / 'job.pkl', Path(d) / 'result.pkl'
+        with open(job, 'wb') as f:
+            pickle.dump(dict(u=u, y=np.asarray(y, float), fs=float(fs),
+                             settings=settings), f)
+        proc = subprocess.Popen(
+            [sys.executable, '-u', str(Path(__file__).resolve()),
+             str(job), str(out)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            cwd=str(Path(__file__).resolve().parent))
+        tail = []
+        for line in proc.stdout:
+            line = line.rstrip('\n')
+            tail = (tail + [line])[-25:]
+            on_line(line)
+            if stop is not None and stop():
+                proc.kill()
+                proc.wait()
+                raise InterruptedError('Ladder stopped')
+        if proc.wait() != 0 or not out.exists():
+            raise RuntimeError('The ladder failed:\n' + '\n'.join(tail))
+        with open(out, 'rb') as f:
+            return pickle.load(f)
+
+
+if __name__ == '__main__':
+    with open(sys.argv[1], 'rb') as f:
+        job = pickle.load(f)
+    lad = ladder(job['u'], job['y'], job['fs'], on_run=print,
+                 **job['settings'])
+    with open(sys.argv[2], 'wb') as f:
+        pickle.dump(lad, f)

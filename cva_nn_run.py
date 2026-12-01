@@ -52,7 +52,7 @@ DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
                 n_traces=40, seed=0, transient=False, response_only=False,
                 whole_max=20000, far_lags=(), slow_decimate=0, slow_lags=16,
-                slow_lead=None)
+                slow_lead=None, reading='secant')
 
 # a pair of models: the second is fitted to a decimated copy of the record
 SLOW = 'slow__'                 # prefix of the second model's result arrays
@@ -84,6 +84,16 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
                     coefficients. The local models then cover every sample
                     back to the furthest delay, and 'lags' in the result is
                     that reach.
+
+    reading       : how a local model is read from the network over the
+                    `average` samples about each window. 'secant' fits a
+                    linear model to the network's predictions there; its
+                    poles are the frequencies the response oscillates at,
+                    as a model fitted to that window would give. 'tangent'
+                    averages the network's slopes, which overstates a shift
+                    of frequency with amplitude (see
+                    NarxModel.secant_slopes). A span too short for the
+                    secant fit falls back to the tangent.
 
     Returns a dict of plain arrays (what NetworkRun.from_result needs)."""
     from cva_nn import NarxModel            # loads scikit-learn, then PyTorch
@@ -176,7 +186,19 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
     res['kws'] = kws
     res['average'] = average
     res['stride'] = stride
-    res['slopes'] = net.full_slopes(net.averaged_slopes(u, y, at, average))
+    reading = str(s['reading'])
+    if reading not in ('secant', 'tangent'):
+        raise ValueError(f"reading must be 'secant' or 'tangent', "
+                         f"not {reading!r}")
+    n_coef = y.shape[1] * len(net.taps) + u.shape[1] * (len(net.taps) + 1)
+    if reading == 'secant' and average < 3 * n_coef:
+        say(f'  the span of {average} samples is too short for a secant '
+            f'model of {n_coef} coefficients: averaged slopes are used')
+        reading = 'tangent'
+    res['reading'] = np.array(reading)
+    res['slopes'] = net.full_slopes(
+        net.secant_slopes(u, y, at, average) if reading == 'secant'
+        else net.averaged_slopes(u, y, at, average))
     res['slopes_lin'] = lin.full_slopes(lin.local_slopes(u, y, at[:1])[0])
 
     say('  free-run error (rms error / rms response):')
@@ -453,7 +475,11 @@ class NetworkRun(CVARun):
         else:
             lags = f"{int(r['lags'])} lags"
         q = int(r.get('decimate', 0))
+        read = ('; local models from averaged slopes'
+                if str(r.get('reading', 'tangent')) == 'tangent'
+                else '; local models by secant fit')
         return (f"neural network, {lags}, {how}; {where}"
+                + read
                 + ('; responses only, no input' if free else '')
                 + (f'; slow model of a pair, on a copy decimated by {q} '
                    f'to {self.fs:g} Hz' if q > 1 else '')

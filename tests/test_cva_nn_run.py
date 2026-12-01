@@ -248,3 +248,23 @@ def test_record_of_responses_only_gets_an_assumed_impulse(tmp_path):
                comments='')
     one = cva_record.default_spec(cva_record.sniff_record(path))
     assert one.in_cols == [] and len(one.out_cols) == 1
+
+
+def test_local_models_are_read_by_secant_fit_unless_asked():
+    u, y = _simulate(5000, cubic=3e7, seed=1)
+    res = fit_and_linearise(u, y, FS, verbose=False,
+                            **{**SETTINGS, 'stride': 100, 'average': 300})[0]
+    assert str(res['reading']) == 'secant'
+    tan = fit_and_linearise(u, y, FS, verbose=False,
+                            **{**SETTINGS, 'stride': 100, 'average': 300,
+                               'reading': 'tangent'})[0]
+    assert str(tan['reading']) == 'tangent'
+    assert res['slopes'].shape == tan['slopes'].shape
+    assert not np.allclose(res['slopes'], tan['slopes'])
+    # a span too short for the secant fit falls back
+    short = fit_and_linearise(u, y, FS, verbose=False,
+                              **{**SETTINGS, 'stride': 100, 'average': 20})[0]
+    assert str(short['reading']) == 'tangent'
+    with pytest.raises(ValueError):
+        fit_and_linearise(u, y, FS, verbose=False,
+                          **{**SETTINGS, 'reading': 'chord'})

@@ -88,3 +88,17 @@ def test_the_network_ladder_agrees_with_the_linear_one():
     assert lad['network']
     trk = tracks(consensus(lad))
     assert any(abs(np.median(t['freq']) - 150) < 0.5 for t in trk)
+
+
+def test_the_ladder_runs_in_a_child_process():
+    from cva_ladder import describe, ladder_in_subprocess
+    lines = []
+    lad = ladder_in_subprocess(None, _decay(6000), FS, on_line=lines.append,
+                               lags=(3,), n_times=10)
+    assert len(lad['runs']) == 3 and sum('rung' in s for s in lines) == 3
+    trk = tracks(consensus(lad, min_runs=1))
+    said = describe(lad, trk)
+    assert said[0].startswith('Ladder: 3 runs') and len(said) == len(trk) + 1
+    with pytest.raises(InterruptedError):
+        ladder_in_subprocess(None, _decay(6000), FS, on_line=lines.append,
+                             stop=lambda: True, lags=(3,), n_times=10)

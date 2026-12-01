@@ -813,6 +813,12 @@ fits on the dumbbell rocking mode, with the right trend). Use the secant
 model beside a measured frequency or a linear fit; use the tangent model,
 without averaging, for how the stiffness changes within a cycle.
 
+The network fit behind the GUI's NN pages (`fit_and_linearise`) now reads its
+local models by secant fit (`reading='secant'`, the default; "local model
+read as" in the Fit Network dialog). `reading='tangent'` gives the averaged
+slopes used before. A span shorter than three times the number of
+coefficients falls back to the tangent, and the page says which was used.
+
 `NarxModel.fit(..., weight='level')` counts each error as a share of the
 local rms level, for the linear part, the network and the tuning. Without it
 a decay is fitted mostly where it is loud. It steadied the damping of the
@@ -864,8 +870,18 @@ rungs see it half their lags ahead, as the second model of a pair does.
 On the dumbbell ringdowns at 20 kHz (four accelerometers, responses only,
 1.6 s) the ladder finds the rocking mode and the axial mode without any
 setting chosen for the record: 145.2 and 1390 Hz on the solid specimen,
-98.4 and 1209 Hz on ID1-LC1, 111.0 and 1157 Hz on ID9-LC1. Not yet in the
-GUI. Limits: the record must hold four windows at a rung for that rung to be
+98.4 and 1209 Hz on ID1-LC1, 111.0 and 1157 Hz on ID9-LC1.
+
+In the GUI: load a record and press "Ladder of Models …" (also in the Run
+menu). The dialog takes the lag counts, the window, the samples per cycle
+kept, how close two poles must be to count as one, whether the models are of
+the responses alone (fitted from after the excitation stops), and whether the
+network is fitted at each rate; it shows the rates that will be used and the
+range of frequencies they cover. The fit runs in a separate process and can
+be stopped. The result is a page named Ladder, and the modes found are
+listed in the log pane.
+
+Limits: the record must hold four windows at a rung for that rung to be
 used, so the slowest mode found is set by the record length; a mode in the
 band of a single rung is agreed only between lag counts; and a harmonic of a
 strong mode is reported as a mode (198 Hz on ID1-LC1).
