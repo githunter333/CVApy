@@ -34,11 +34,14 @@ def _system(substeps):
 
 
 def simulate(u, cubic=ALPHA, substeps=20, noise=0.0, seed=0, d_ref=D_REF,
-             softness=0.0):
+             softness=0.0, gap=0.0):
     """Accelerations (N, 6) and joint stretch (N,) for force u (N,), from rest.
 
     softness : fraction by which the joint spring is softer in tension
-               (stretch > 0) than in compression; the bilinear joint."""
+               (stretch > 0) than in compression; the bilinear joint.
+    gap      : dead zone; the joint spring gives no force while the stretch
+               is within +/- gap, and acts on the excess beyond it. The
+               damper across the joint stays."""
     K, beta, b, g, k0, Ad, Bu, Bg = _system(substeps)
     k3 = cubic * k0 / d_ref ** 2
     ks = softness * k0
@@ -50,13 +53,14 @@ def simulate(u, cubic=ALPHA, substeps=20, noise=0.0, seed=0, d_ref=D_REF,
     stretch = np.zeros(N)
     for i in range(N):
         d = x[jb] - x[ja]
-        fn = k3 * d ** 3 - ks * max(d, 0.0)
+        fn = k3 * d ** 3 - ks * max(d, 0.0) - k0 * min(max(d, -gap), gap)
         stretch[i] = d
         acc[i] = b * u[i] - K @ x[:N_DOF] - beta * (K @ x[N_DOF:]) + g * fn
         ui = u[i]
         for _ in range(substeps):
             d = x[jb] - x[ja]
-            x = Ad @ x + Bu * ui + Bg * (k3 * d * d * d - ks * max(d, 0.0))
+            x = Ad @ x + Bu * ui + Bg * (k3 * d * d * d - ks * max(d, 0.0)
+                                         - k0 * min(max(d, -gap), gap))
     if noise:
         rng = np.random.default_rng(seed)
         acc = acc + noise * acc.std(axis=0) * rng.standard_normal(acc.shape)

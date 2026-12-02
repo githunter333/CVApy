@@ -11,7 +11,8 @@ A network model fitted to a random record of a nonlinear structure can be used t
 - **Question:** how hard is it to use the CVApy network models to produce a given transient waveform?
 - **Answer:** the method took a few hours to build and worked on the first system tried. The model is the hard part: it must run alone for the whole transient and must have seen the amplitudes the target needs.
 - **Bilinear joint:** with the joint 10% softer in tension, linear and network control both work. At 80% linear control fails; network control gives 7% at high level but 24% at a quarter of that level, because the network is accurate only where the training record was loud.
-- **Scope:** simulation only, a cubic spring and a bilinear joint, low noise. No CVApy module is changed; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
+- **Dead zone:** network control gives 7% at high level, but only when the solver is started from the linear model's drive; from zero it stalls. At low level, where the gap matters most, nothing tried works well.
+- **Scope:** simulation only, a cubic spring, a bilinear joint and a dead zone, low noise. No CVApy module is changed; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
 
 # The system
 
@@ -109,10 +110,40 @@ Table: Error at mass 6 on the chain with the joint 80% softer in tension.
 
 ![Bilinear chain: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Right: network control.](waveform_bilinear.png){width=6.5in}
 
+# A dead zone
+
+The spring between masses 4 and 5 gives no force while its stretch is within ±5e-8, and acts on the excess beyond that; the damper across the joint stays. The joint is inside the gap 35% of the time in the training record. The gap changes the target at mass 6 by 88% at 1× level and 36% at 4×, so this nonlinearity is strongest at low level.
+
+| Target | Linear, low-level record | Linear, same record | Network, solver from zero | Network, solver from the linear drive |
+|---|---|---|---|---|
+| Chain-made, 1× | 7 times the target | 70% | 39% | 47% |
+| Chain-made, 4× | 7 times the target | 19% | 32% | 7.1% |
+| Hand-made | 10 times the target | 37% | 94% | 20% |
+
+Table: Error at mass 6 on the chain with a dead zone, first try.
+
+After three corrections the network started from the linear drive gives 34%, 5.4% and 18%; the linear model from the same record 67%, 16% and 41%.
+
+- **The solver can stall.** Started from zero drive it stops well short of the target in the model itself (31% at 4×), and the chain then does what the model predicted. Started from the linear model's drive it reaches 3% in the model and 7% on the chain. With a gap, a small drive hardly moves mass 6, so there is little to guide the solver from zero.
+- **Low level is out of reach.** Run alone the network is 21 to 25% off at 1× and 45 to 49% at 0.3×, against 7 to 10% at 4×. This is the weakness seen on the bilinear joint.
+- **A low-level linear model is useless here.** Inside the gap mass 6 is nearly disconnected, so that model calls for an enormous drive.
+- **The same-record linear model is a fair first guess at high level** (19%), and the network improves on it by a factor of about three.
+
+![Chain with a dead zone: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Middle: network control, solver from zero. Right: network control, solver from the linear drive.](waveform_deadzone.png){width=6.5in}
+
+# The three cases together
+
+| Nonlinearity | Network control, best first try | Where it fails |
+|---|---|---|
+| Cubic spring | 2% | Outside the trained range |
+| Bilinear, 80% softer in tension | 7% at high level | Low level (24%) |
+| Dead zone | 7% at high level, solver started from the linear drive | Low level (39 to 47%) |
+
 # Cautions
 
-- Two nonlinearities without memory, 0.5% noise, and a training record that covered the amplitude range. A joint with hysteresis or impacts will be harder to model.
-- On the strong bilinear joint the network is accurate only near the top of the trained levels. A target should be checked against the model run alone at that level before a drive is trusted.
+- Three nonlinearities without memory, 0.5% noise, and a training record that covered the amplitude range. A joint with hysteresis or impacts will be harder to model.
+- The solver finds a nearby answer, not the best one. On the dead zone its result depended on the starting drive.
+- On the strong bilinear joint and the dead zone the network is accurate only near the top of the trained levels. A target should be checked against the model run alone at that level before a drive is trusted.
 - One training run and one target per case.
 - The corrections were at full gain. A reduced gain, as a controller would use, might keep the linear models from diverging, so the comparison after corrections is harsh on them. The first-try figures do not depend on this.
 - The chain-made target is reachable by construction. The hand-made target shows what happens when it may not be.
@@ -129,10 +160,11 @@ Table: Error at mass 6 on the chain with the joint 80% softer in tension.
 # Next steps
 
 - A model that scales with level for the bilinear joint: inputs and outputs divided by the local level, or a network whose form is scale-free.
-- A dead zone on the same chain.
+- The solver started from the linear drive as a matter of course, or from several starts.
+- A network that is accurate at low level on the dead zone and the bilinear joint.
 - More noise, fewer measured responses, and a shorter training record.
 - Reduced-gain corrections, for a fair comparison with the linear models.
 - Several control points with several drives.
 - If these hold, a module in CVApy and a trial on shaker data.
 
-Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_bilin.py`, `wf_bilin2.py`, `wf_bilin3.py` (bilinear joint), `wf_plot.py`, `wf_plot2.py`, `wf_plot_bl.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.
+Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_bilin.py`, `wf_bilin2.py`, `wf_bilin3.py` (bilinear joint), `wf_dead.py`, `wf_dead2.py` (dead zone), `wf_plot.py`, `wf_plot2.py`, `wf_plot_bl.py`, `wf_plot_dead.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.

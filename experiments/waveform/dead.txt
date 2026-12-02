@@ -1,0 +1,40 @@
+gap 5e-08: training 60 s, inside the gap 35% of the time, peak stretch 18 gaps
+fitted in 411 s; one step: linear 0.0739, network 0.0125
+burst level  0.3 seed 11 (peak 1.5 gaps): run alone 0.5 s, error: linear 0.789, network 0.449
+burst level  0.3 seed 12 (peak 1.7 gaps): run alone 0.5 s, error: linear 0.795, network 0.494
+burst level  1.0 seed 11 (peak 4.1 gaps): run alone 0.5 s, error: linear 0.560, network 0.250
+burst level  1.0 seed 12 (peak 3.8 gaps): run alone 0.5 s, error: linear 0.564, network 0.206
+burst level  4.0 seed 11 (peak 11.8 gaps): run alone 0.5 s, error: linear 0.264, network 0.096
+burst level  4.0 seed 12 (peak 14.7 gaps): run alone 0.5 s, error: linear 0.221, network 0.068
+1.0x target: peak stretch 4.9 gaps; the gap changes it at mass 6 by 88%
+4.0x target: peak stretch 11.7 gaps; the gap changes it at mass 6 by 36%
+  chain-made 1x    linear, low-level    pass 0: model fit 0.052; on the chain: mass 6 error 7.410, drive against true 8.598, drive peak 9.34
+  chain-made 1x    linear, low-level    pass 1: model fit 0.032; on the chain: mass 6 error 128.031, drive against true 80.419, drive peak 67.32
+  chain-made 1x    linear, same record  pass 0: model fit 0.051; on the chain: mass 6 error 0.700, drive against true 1.335, drive peak 1.32
+  chain-made 1x    linear, same record  pass 1: model fit 0.053; on the chain: mass 6 error 1.027, drive against true 2.540, drive peak 2.36
+  chain-made 1x    linear, same record  pass 2: model fit 0.047; on the chain: mass 6 error 0.779, drive against true 2.607, drive peak 2.17
+  chain-made 1x    linear, same record  pass 3: model fit 0.058; on the chain: mass 6 error 0.669, drive against true 1.592, drive peak 1.67
+  chain-made 1x    network              pass 0: model fit 0.310; on the chain: mass 6 error 0.388, drive against true 0.784, drive peak 0.85
+  chain-made 1x    network              pass 1: model fit 0.191; on the chain: mass 6 error 0.322, drive against true 0.732, drive peak 0.77
+  chain-made 1x    network              pass 2: model fit 0.188; on the chain: mass 6 error 0.263, drive against true 0.693, drive peak 0.85
+  chain-made 1x    network              pass 3: model fit 0.130; on the chain: mass 6 error 0.312, drive against true 0.607, drive peak 0.99
+  chain-made 4x    linear, low-level    pass 0: model fit 0.017; on the chain: mass 6 error 6.900, drive against true 5.687, drive peak 23.80
+  chain-made 4x    linear, low-level    pass 1: model fit 0.015; on the chain: mass 6 error 141.030, drive against true 65.009, drive peak 256.95
+  chain-made 4x    linear, same record  pass 0: model fit 0.017; on the chain: mass 6 error 0.192, drive against true 0.547, drive peak 4.76
+  chain-made 4x    linear, same record  pass 1: model fit 0.016; on the chain: mass 6 error 0.198, drive against true 0.489, drive peak 4.26
+  chain-made 4x    linear, same record  pass 2: model fit 0.013; on the chain: mass 6 error 0.145, drive against true 0.420, drive peak 4.19
+  chain-made 4x    linear, same record  pass 3: model fit 0.011; on the chain: mass 6 error 0.160, drive against true 0.485, drive peak 3.78
+  chain-made 4x    network              pass 0: model fit 0.318; on the chain: mass 6 error 0.321, drive against true 0.747, drive peak 2.63
+  chain-made 4x    network              pass 1: model fit 0.265; on the chain: mass 6 error 0.266, drive against true 0.706, drive peak 2.77
+  chain-made 4x    network              pass 2: model fit 0.253; on the chain: mass 6 error 0.260, drive against true 0.700, drive peak 2.80
+  chain-made 4x    network              pass 3: model fit 0.255; on the chain: mass 6 error 0.255, drive against true 0.699, drive peak 2.81
+  hand-made        linear, low-level    pass 0: model fit 0.006; on the chain: mass 6 error 10.428, drive against true nan, drive peak 27.81
+  hand-made        linear, low-level    pass 1: model fit 0.013; on the chain: mass 6 error 355.878, drive against true nan, drive peak 199.31
+  hand-made        linear, same record  pass 0: model fit 0.049; on the chain: mass 6 error 0.365, drive against true nan, drive peak 10.90
+  hand-made        linear, same record  pass 1: model fit 0.041; on the chain: mass 6 error 0.422, drive against true nan, drive peak 12.66
+  hand-made        linear, same record  pass 2: model fit 0.042; on the chain: mass 6 error 0.362, drive against true nan, drive peak 12.83
+  hand-made        linear, same record  pass 3: model fit 0.040; on the chain: mass 6 error 0.405, drive against true nan, drive peak 13.08
+  hand-made        network              pass 0: model fit 0.935; on the chain: mass 6 error 0.938, drive against true nan, drive peak 0.94
+  hand-made        network              pass 1: model fit 0.741; on the chain: mass 6 error 0.771, drive against true nan, drive peak 2.02
+  hand-made        network              pass 2: model fit 0.473; on the chain: mass 6 error 0.496, drive against true nan, drive peak 3.48
+  hand-made        network              pass 3: model fit 0.450; on the chain: mass 6 error 0.460, drive against true nan, drive peak 3.58

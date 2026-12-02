@@ -1,0 +1,12 @@
+chain-made 1x  network from the linear drive, pass 0: model fit 0.178; on the chain 0.471, drive peak 1.35
+chain-made 1x  network from the linear drive, pass 1: model fit 0.177; on the chain 0.532, drive peak 1.32
+chain-made 1x  network from the linear drive, pass 2: model fit 0.305; on the chain 0.333, drive peak 1.24
+chain-made 1x  network from the linear drive, pass 3: model fit 0.244; on the chain 0.337, drive peak 1.23
+chain-made 4x  network from the linear drive, pass 0: model fit 0.029; on the chain 0.071, drive peak 4.17
+chain-made 4x  network from the linear drive, pass 1: model fit 0.047; on the chain 0.064, drive peak 4.16
+chain-made 4x  network from the linear drive, pass 2: model fit 0.043; on the chain 0.067, drive peak 4.16
+chain-made 4x  network from the linear drive, pass 3: model fit 0.054; on the chain 0.054, drive peak 4.16
+hand-made      network from the linear drive, pass 0: model fit 0.117; on the chain 0.195, drive peak 10.80
+hand-made      network from the linear drive, pass 1: model fit 0.135; on the chain 0.209, drive peak 10.79
+hand-made      network from the linear drive, pass 2: model fit 0.158; on the chain 0.186, drive peak 10.79
+hand-made      network from the linear drive, pass 3: model fit 0.156; on the chain 0.175, drive peak 10.78
