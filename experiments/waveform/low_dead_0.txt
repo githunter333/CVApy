@@ -1,0 +1,14 @@
+low_dead_0: fitted in 422 s; one step 0.0131
+burst level  0.1: run alone 0.5 s, error 0.286, 0.246
+burst level  0.3: run alone 0.5 s, error 0.471, 0.370
+burst level  1.0: run alone 0.5 s, error 0.161, 0.181
+burst level  4.0: run alone 0.5 s, error 0.119, 0.079
+target 0.3x (linear control 1.476): pass 0: model fit 0.588; on the chain 1.423
+target 0.3x (linear control 1.476): pass 1: model fit 0.550; on the chain 1.378
+target 0.3x (linear control 1.476): pass 2: model fit 0.617; on the chain 1.365
+target 1.0x (linear control 0.697): pass 0: model fit 0.176; on the chain 0.388
+target 1.0x (linear control 0.697): pass 1: model fit 0.230; on the chain 0.319
+target 1.0x (linear control 0.697): pass 2: model fit 0.243; on the chain 0.407
+target 4.0x (linear control 0.192): pass 0: model fit 0.045; on the chain 0.079
+target 4.0x (linear control 0.192): pass 1: model fit 0.053; on the chain 0.083
+target 4.0x (linear control 0.192): pass 2: model fit 0.070; on the chain 0.077

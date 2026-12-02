@@ -280,3 +280,25 @@ def test_errors_can_be_weighed_by_the_level_of_the_response():
         NarxModel.fit(None, y, FS, lags=3, hidden=0, weight=np.ones(5))
     with pytest.raises(ValueError):
         NarxModel.fit(None, y, FS, lags=3, hidden=0, weight='loud')
+
+
+def test_scale_free_network_behaves_alike_at_every_level(tmp_path):
+    """With scale_free and no level input, the network's part of the
+    prediction scales with what it is given, and the model can be saved."""
+    import pickle
+    u, y = _simulate(3000, cubic=3e7, seed=2)
+    m = NarxModel.fit(u, y, 1000.0, lags=3, hidden=16, layers=2, epochs=3,
+                      scale_free=1e-3, level_input=False)
+    x = torch.randn(5, m.A.shape[1], dtype=torch.float64)
+    with torch.no_grad():
+        a, b = m.net(x), m.net(10 * x)
+    assert np.allclose(b.numpy(), 10 * a.numpy(), rtol=1e-3, atol=1e-9)
+    f = tmp_path / 'm.pkl'
+    pickle.dump(m, open(f, 'wb'))
+    m2 = pickle.load(open(f, 'rb'))
+    X = regressors(u, y, 3)[0][:50]
+    assert np.allclose(m.predict(X), m2.predict(X))
+    # with the level input the network is given one more number
+    m3 = NarxModel.fit(u, y, 1000.0, lags=3, hidden=16, layers=2, epochs=2,
+                       scale_free=0.02)
+    assert m3.net.core[0].in_features == m.net.core[0].in_features + 1

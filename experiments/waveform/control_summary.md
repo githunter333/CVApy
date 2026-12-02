@@ -11,6 +11,7 @@ A network model fitted to a random record of a nonlinear structure can be used t
 - **Question:** how hard is it to use the CVApy network models to produce a given transient waveform?
 - **Answer:** the method took a few hours to build and worked on the first system tried. The model is the hard part: it must run alone for the whole transient and must have seen the amplitudes the target needs.
 - **Bilinear joint:** with the joint 10% softer in tension, linear and network control both work. At 80% linear control fails; network control gives 7% at high level but 24% at a quarter of that level, because the network is accurate only where the training record was loud.
+- **Low level cured for the bilinear joint:** a scale-free form of the network, which works on the shape of the response and not its size, gives 3.5% at every level from 0.3× to 4×. It does not help the dead zone.
 - **Dead zone:** network control gives 7% at high level, but only when the solver is started from the linear model's drive; from zero it stalls. At low level, where the gap matters most, nothing tried works well.
 - **Scope:** simulation only, a cubic spring, a bilinear joint and a dead zone, low noise. No CVApy module is changed; the scripts are in `~/Code/python/CVApy/experiments/waveform`.
 
@@ -172,12 +173,41 @@ After three corrections the network started from the linear drive gives 34%, 5.4
 
 ![Chain with a dead zone: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Middle: network control, solver from zero. Right: network control, solver from the linear drive.](waveform_deadzone.png){width=6.5in}
 
+# Making the network accurate at low level
+
+**Cause.** The network sees its inputs on one fixed scale, set by the whole record, and training counts errors in absolute terms. Only the loud stretches are fitted well. For the bilinear joint the kink at zero stretch is also rounded off over a width that matters only at low level.
+
+**The scale-free form.** What the network sees is divided by its own rms size $s$, and its output is multiplied back by $s$:
+
+$$y(t+1) = A\,x + b + s\,N\big(x/s,\ \log s\big)$$
+
+The network then works on the shape of the recent history. It may be told the size, $\log s$, or not. Not told, it behaves the same at every level by construction, which is exact for a joint that is only softer one way than the other and wrong for a gap or a cubic spring. This is now an option in the CVApy network fit (`scale_free`, `level_input`), off by default.
+
+| 80% softer in tension | 0.1× | 0.3× | 1× | 4× |
+|---|---|---|---|---|
+| Run alone: network as first trained | not run | 31 to 43% | 11 to 14% | 3 to 4% |
+| Run alone: scale-free, told the level | 24 to 30% | 12 to 13% | 8 to 10% | 4 to 5% |
+| Run alone: scale-free, not told the level | 5 to 7% | 4% | 3 to 4% | 4 to 5% |
+| Control, first try: linear | not run | 138% | 138% | 138% |
+| Control, first try: network as first trained | not run | not run | 24% | 7.0% |
+| Control, first try: scale-free, told the level | not run | 27% | 8.8% | 3.9% |
+| Control, first try: scale-free, not told the level | not run | 3.5% | 3.4% | 3.5% |
+
+Table: Chain with the joint 80% softer in tension. Model error run alone over unseen bursts, and error at mass 6 in control of a chain-made target, at four levels.
+
+- Not told the level, the network is 4 to 7% off run alone at every level from 0.1× to 4×, and control gives 3.5% on the first try at every level (2% after two corrections at 1× and 4×).
+- Told the level, it is better than the plain network but still worse at low level.
+- Counting errors as a share of the local level, on top of this form, made every variant worse on these runs.
+- On the dead zone there is no real gain (control 39% at 1× and 7.9% at 4×; over 100% at 0.3×, where the response barely crosses the gap). Low level on the dead zone is still open.
+
+![Joint 80% softer in tension: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try, at three levels. Left: linear control. Middle: network as first trained. Right: scale-free network not told the level.](waveform_bilinear_scalefree.png){width=6.5in}
+
 # The three cases together
 
 | Nonlinearity | Network control, best first try | Where it fails |
 |---|---|---|
 | Cubic spring | 2% | Outside the trained range |
-| Bilinear, 80% softer in tension | 7% at high level | Low level (24%) |
+| Bilinear, 80% softer in tension | 3.5% at every level, scale-free form (7% at high level as first trained) | Not found in the range tried |
 | Dead zone | 7% at high level, solver started from the linear drive | Low level (39 to 47%) |
 
 # Cautions
@@ -200,12 +230,12 @@ After three corrections the network started from the linear drive gives 34%, 5.4
 
 # Next steps
 
-- A model that scales with level for the bilinear joint: inputs and outputs divided by the local level, or a network whose form is scale-free.
 - The solver started from the linear drive as a matter of course, or from several starts.
-- A network that is accurate at low level on the dead zone and the bilinear joint.
+- A network that is accurate at low level on the dead zone.
+- The scale-free form on the dumbbell records, whose joint is of the bilinear kind.
 - More noise, fewer measured responses, and a shorter training record.
 - Reduced-gain corrections, for a fair comparison with the linear models.
 - Several control points with several drives.
 - If these hold, a module in CVApy and a trial on shaker data.
 
-Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_bilin.py`, `wf_bilin2.py`, `wf_bilin3.py` (bilinear joint), `wf_dead.py`, `wf_dead2.py` (dead zone), `wf_plot.py`, `wf_plot2.py`, `wf_plot_bl.py`, `wf_plot_dead.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.
+Scripts: `wf_sim.py` (chain), `wf_fit.py` (models), `wf_inv.py` (drive and corrections), `wf_syn.py` and `wf_syn_half.py` (hand-made target), `wf_bilin.py`, `wf_bilin2.py`, `wf_bilin3.py` (bilinear joint), `wf_dead.py`, `wf_dead2.py` (dead zone), `wf_low.py`, `wf_hom.py` (scale-free form), `wf_plot.py`, `wf_plot2.py`, `wf_plot_bl.py`, `wf_plot_dead.py`, `wf_plot_low.py`. Log: `2026-11-24-cvapy-nonlinearity-analysis.md`, section dated Tue 12-01.

@@ -1,0 +1,14 @@
+hom_bilin_1: fitted in 385 s; one step 0.0101
+burst level  0.1: run alone 0.5 s, error 0.060, 0.066
+burst level  0.3: run alone 0.5 s, error 0.059, 0.064
+burst level  1.0: run alone 0.5 s, error 0.049, 0.053
+burst level  4.0: run alone 0.5 s, error 0.052, 0.041
+target 0.3x (linear control 1.381): pass 0: model fit 0.011; on the chain 0.105
+target 0.3x (linear control 1.381): pass 1: model fit 0.014; on the chain 0.095
+target 0.3x (linear control 1.381): pass 2: model fit 0.033; on the chain 0.071
+target 1.0x (linear control 1.380): pass 0: model fit 0.010; on the chain 0.095
+target 1.0x (linear control 1.380): pass 1: model fit 0.018; on the chain 0.092
+target 1.0x (linear control 1.380): pass 2: model fit 0.017; on the chain 0.073
+target 4.0x (linear control 1.382): pass 0: model fit 0.011; on the chain 0.091
+target 4.0x (linear control 1.382): pass 1: model fit 0.017; on the chain 0.086
+target 4.0x (linear control 1.382): pass 2: model fit 0.012; on the chain 0.075

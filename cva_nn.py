@@ -52,6 +52,40 @@ def _torch():
     return torch
 
 
+def _scale_free_class():
+    """The module that wraps a network so it works on the shape of its
+    input and scales the result by the input's size (see NarxModel.fit,
+    scale_free). Built on first use, since PyTorch is loaded late."""
+    if '_ScaleFree' not in globals():
+        torch = _torch()
+
+        class _ScaleFree(torch.nn.Module):
+            def __init__(self, core, floor, level_input=True):
+                super().__init__()
+                self.core = core
+                self.floor = float(floor)
+                self.level_input = bool(level_input)
+
+            def forward(self, x):
+                s = torch.sqrt((x ** 2).mean(-1, keepdim=True)
+                               + self.floor ** 2)
+                if not self.level_input:
+                    return s * self.core(x / s)
+                return s * self.core(torch.cat([x / s, torch.log(s)], -1))
+
+        _ScaleFree.__module__ = __name__
+        _ScaleFree.__qualname__ = '_ScaleFree'
+        globals()['_ScaleFree'] = _ScaleFree
+    return globals()['_ScaleFree']
+
+
+def __getattr__(name):
+    # lets a saved scale-free model be loaded in a new process
+    if name == '_ScaleFree':
+        return _scale_free_class()
+    raise AttributeError(name)
+
+
 def _inputs(u, n: int):
     """The input as (n, n_in). None, or an array with no columns, is a
     model with no input: the response alone, as in a free decay."""
@@ -165,6 +199,7 @@ class NarxModel:
     delays: tuple = None          # samples back the model sees; None = 1..lags
     weight: object = None         # None, 'level' or per-sample (see fit)
     weight_span: int = 0
+    scale_free: float = 0.0       # 0, or the floor of the scale (see fit)
 
     @property
     def taps(self):
@@ -184,7 +219,8 @@ class NarxModel:
             layers: int = 3, epochs: int = 120, lr: float = 2e-3,
             batch: int = 1024, seed: int = 0, verbose: bool = False,
             steps: int = 1, tune_epochs: int = 30, holdout: str = 'end',
-            delays=None, weight=None, weight_span: int = 0):
+            delays=None, weight=None, weight_span: int = 0,
+            scale_free: float = 0.0, level_input: bool = True):
         """
         u, y    : training input (N,) or (N, n_in) and responses (N, n_out).
         lags    : response samples the model sees. The local linear model
@@ -212,6 +248,24 @@ class NarxModel:
                   tuning; an array gives a weight per sample. See
                   _level_weight.
 
+        scale_free : 0 gives the plain network. A positive number makes the
+                  network work on the shape of what it sees: the scaled
+                  regressors are divided by their rms size s, the network
+                  is given that shape and log s, and its output is
+                  multiplied by s. The same relative accuracy is then
+                  asked at every level, where the plain network is exact
+                  only where the record is loud. The number is the floor
+                  of s, in rms units of the record (0.02 is a fair
+                  value), below which the input is treated as noise.
+                  On the records tried it did better without
+                  weight='level' than with it.
+
+        level_input : with scale_free, whether the network is also told
+                  the size (log s). Without it the network behaves the
+                  same at every level by construction, which is exact for
+                  a joint that is only softer one way than the other and
+                  wrong for a gap or a cubic spring.
+
         u may be None for a model with no input (a free decay).
         """
         delays = None if delays is None else _delays(lags, delays)
@@ -233,7 +287,8 @@ class NarxModel:
         m = cls(fs=fs, lags=lags, n_out=n_out, n_in=n_in, x_mean=xm,
                 x_std=xs, y_std=ys, A=coef[:-1].T.copy(), b=coef[-1].copy(),
                 history=[], holdout=holdout, delays=delays,
-                weight=weight, weight_span=int(weight_span))
+                weight=weight, weight_span=int(weight_span),
+                scale_free=float(scale_free))
         if hidden <= 0:
             return m
 
@@ -241,7 +296,8 @@ class NarxModel:
         from torch import nn
         torch.manual_seed(seed)
         torch.set_default_dtype(torch.float64)
-        mods, width = [], Xs.shape[1]
+        mods, width = [], Xs.shape[1] + (1 if scale_free and level_input
+                                         else 0)
         for _ in range(layers):
             mods += [nn.Linear(width, hidden), nn.Tanh()]
             width = hidden
@@ -249,6 +305,8 @@ class NarxModel:
         nn.init.zeros_(last.weight)             # start as the linear model
         nn.init.zeros_(last.bias)
         net = nn.Sequential(*mods, last)
+        if scale_free:
+            net = _scale_free_class()(net, scale_free, level_input)
         m.net = net
 
         # the network learns what the linear part leaves, in units of that

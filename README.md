@@ -794,6 +794,20 @@ impact the responses-only run diverges: with no input to correct it, a model
 that is slightly unstable has nothing to hold it over thousands of samples.
 Tested on simulations only, not yet on a measured impact.
 
+### A scale-free network, for accuracy at low level
+
+The plain network is exact only where the record is loud: it sees its
+inputs on one fixed scale and its errors count in absolute terms.
+`NarxModel.fit(..., scale_free=0.02)` divides what the network sees by
+its own rms size s (0.02 is the floor of s, in rms units of the record),
+gives the network that shape and log s, and multiplies its output by s.
+`level_input=False` leaves log s out; the network's part then behaves the
+same at every level by construction, which is right for a joint that is
+only softer one way than the other and wrong for a gap or a cubic spring.
+On a simulated chain with such a joint the model run alone went from 31 to
+43% error at low level to 4%. Both options are off by default and are not
+yet in the GUI. See `experiments/waveform`.
+
 ### Reading a pole from the network: tangent or secant
 
 `local_modes(..., average=W)` averages the network's slopes over W samples
