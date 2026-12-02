@@ -52,7 +52,8 @@ DEFAULTS = dict(lags=8, steps=10, epochs=120, tune_epochs=30, hidden=128,
                 horizons=(1, 2, 5, 10, 25, 50, 100, 250), trace_len=100,
                 n_traces=40, seed=0, transient=False, response_only=False,
                 whole_max=20000, far_lags=(), slow_decimate=0, slow_lags=16,
-                slow_lead=None, reading='secant')
+                slow_lead=None, reading='secant', scale_free=0.0,
+                level_input=True)
 
 # a pair of models: the second is fitted to a decimated copy of the record
 SLOW = 'slow__'                 # prefix of the second model's result arrays
@@ -84,6 +85,10 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
                     coefficients. The local models then cover every sample
                     back to the furthest delay, and 'lags' in the result is
                     that reach.
+
+    scale_free    : 0, or the floor of the scale for a network that works
+                    on the shape of the recent history (NarxModel.fit).
+                    level_input says whether it is also told the level.
 
     reading       : how a local model is read from the network over the
                     `average` samples about each window. 'secant' fits a
@@ -129,7 +134,8 @@ def fit_and_linearise(u, y, fs, verbose=True, **settings):
                         hidden=int(s['hidden']),
                         layers=int(s['layers']), epochs=int(s['epochs']),
                         seed=int(s['seed']), verbose=verbose,
-                        holdout=holdout)
+                        holdout=holdout, scale_free=float(s['scale_free']),
+                        level_input=bool(s['level_input']))
 
     # the part the models have not seen, or the whole record if all was used
     lo = ntr if N - ntr > 4 * max(s['horizons']) else 0

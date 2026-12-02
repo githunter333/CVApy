@@ -108,9 +108,9 @@ Table: Error at mass 6 on the chain, as a share of the desired rms.
 - The low-level linear model is good where the chain is nearly linear and converges there. At 4× its drive overshoots and each correction makes it worse.
 - The linear model from the same record is an average over levels and is right at none of them.
 
-![Desired waveform at mass 6 (black), achieved on the chain (colour) and error (red, shifted down), first try. Left: drive from the low-level linear model. Right: drive from the network. Rows: chain-made target at 1×, at 4×, and a hand-made target.](waveform_compare.png){width=6.5in}
+![Desired waveform at mass 6 (black), achieved on the chain (colour) and error (red, shifted down), first try. Left: drive from the low-level linear model. Right: drive from the network. Rows: chain-made target at 1×, at 4×, and a hand-made target.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_compare.png){width=6.5in}
 
-![The 4× case with the drives. Third panel: the force that made the desired waveform, and the forces found through the low-level linear model and the network.](waveform_cubic_chain.png){width=6.3in}
+![The 4× case with the drives. Third panel: the force that made the desired waveform, and the forces found through the low-level linear model and the network.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_cubic_chain.png){width=6.3in}
 
 # Results: a hand-made target
 
@@ -150,7 +150,7 @@ Table: Error at mass 6 on the chain with the joint 80% softer in tension.
 - Counting errors as a share of the local level in training evens this out but does not cure it: run alone 19% at 0.3×, 9% at 1× and 7 to 9% at 4×. Control at 1×: 21% falling to 19%. At 4×: 29% falling to 19%, worse than the 7% without it.
 - At 4×, a solve started from the linear model's drive reached the same 5% with a quite different drive. The drive for a given waveform is not unique here.
 
-![Bilinear chain: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Right: network control.](waveform_bilinear.png){width=6.5in}
+![Bilinear chain: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Right: network control.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_bilinear.png){width=6.5in}
 
 # A dead zone
 
@@ -171,7 +171,7 @@ After three corrections the network started from the linear drive gives 34%, 5.4
 - **A low-level linear model is useless here.** Inside the gap mass 6 is nearly disconnected, so that model calls for an enormous drive.
 - **The same-record linear model is a fair first guess at high level** (19%), and the network improves on it by a factor of about three.
 
-![Chain with a dead zone: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Middle: network control, solver from zero. Right: network control, solver from the linear drive.](waveform_deadzone.png){width=6.5in}
+![Chain with a dead zone: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try. Left: linear control. Middle: network control, solver from zero. Right: network control, solver from the linear drive.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_deadzone.png){width=6.5in}
 
 # Making the network accurate at low level
 
@@ -200,7 +200,9 @@ Table: Chain with the joint 80% softer in tension. Model error run alone over un
 - Counting errors as a share of the local level, on top of this form, made every variant worse on these runs.
 - On the dead zone there is no real gain (control 39% at 1× and 7.9% at 4×; over 100% at 0.3×, where the response barely crosses the gap). Low level on the dead zone is still open.
 
-![Joint 80% softer in tension: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try, at three levels. Left: linear control. Middle: network as first trained. Right: scale-free network not told the level.](waveform_bilinear_scalefree.png){width=6.5in}
+![Joint 80% softer in tension: desired waveform at mass 6 (black), achieved (colour) and error (red, shifted down), first try, at three levels. Left: linear control. Middle: network as first trained. Right: scale-free network not told the level.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_bilinear_scalefree.png){width=6.5in}
+
+**On the dumbbell records.** The same three forms were fitted to the measured ringdowns (rocking mode, 12 records). The scale-free forms read the rocking frequency and damping better (median frequency error 0.31 Hz plain, 0.19 told the level, 0.17 not told; damping error 0.14, 0.09, 0.09% of critical), but run alone they are no better: the whole-record free run is 0.35 plain, 0.40 and 0.39 scale-free, and the linear model's 0.26 is the best. So the model that runs alone, which control needs, is still missing on those records. Details are in the dumbbell report.
 
 # The three cases together
 
@@ -232,7 +234,6 @@ Table: Chain with the joint 80% softer in tension. Model error run alone over un
 
 - The solver started from the linear drive as a matter of course, or from several starts.
 - A network that is accurate at low level on the dead zone.
-- The scale-free form on the dumbbell records, whose joint is of the bilinear kind.
 - More noise, fewer measured responses, and a shorter training record.
 - Reduced-gain corrections, for a fair comparison with the linear models.
 - Several control points with several drives.
