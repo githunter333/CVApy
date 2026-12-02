@@ -1,0 +1,17 @@
+ID1-LC1: 21 windows to 1.68 s; rocking 0.884 -> 0.2324 g (x4); second harmonic 8.20% -> 3.62% of fundamental; ratio goes as amplitude^0.63 (+/- 0.01); harmonic over floor x11; frequency 98.76 -> 97.59 Hz
+ID1-LC2: 20 windows to 1.60 s; rocking 0.641 -> 0.1636 g (x4); second harmonic 3.74% -> 0.89% of fundamental; ratio goes as amplitude^0.96 (+/- 0.10); harmonic over floor x7; frequency 88.70 -> 89.26 Hz
+ID1-LC3: 5 windows to 1.36 s; rocking 0.217 -> 0.1205 g (x2); second harmonic 4.51% -> 2.93% of fundamental; ratio goes as amplitude^0.79 (+/- 0.22); harmonic over floor x4; frequency 84.99 -> 85.14 Hz
+ID1-LC5: 19 windows to 1.84 s; rocking 0.378 -> 0.0964 g (x4); second harmonic 10.43% -> 3.63% of fundamental; ratio goes as amplitude^0.96 (+/- 0.10); harmonic over floor x5; frequency 83.98 -> 83.97 Hz
+ID2-LC1: 4 windows to 1.12 s; rocking 0.314 -> 0.1913 g (x2); second harmonic 0.97% -> 1.02% of fundamental; ratio goes as amplitude^-0.02 (+/- 0.34); harmonic over floor x4; frequency 93.86 -> 94.16 Hz
+ID3-LC1: 15 windows to 1.28 s; rocking 0.344 -> 0.1352 g (x3); second harmonic 6.17% -> 2.27% of fundamental; ratio goes as amplitude^0.94 (+/- 0.04); harmonic over floor x6; frequency 83.32 -> 83.47 Hz
+ID4-LC1: 22 windows to 1.76 s; rocking 0.605 -> 0.1533 g (x4); second harmonic 6.97% -> 2.31% of fundamental; ratio goes as amplitude^0.90 (+/- 0.05); harmonic over floor x11; frequency 91.21 -> 91.09 Hz
+ID5-LC1: 11 windows to 1.04 s; rocking 0.783 -> 0.2831 g (x3); second harmonic 2.74% -> 0.49% of fundamental; ratio goes as amplitude^1.64 (+/- 0.05); harmonic over floor x4; frequency 98.33 -> 99.90 Hz
+ID6-LC1: 22 windows to 1.84 s; rocking 0.638 -> 0.1383 g (x5); second harmonic 3.65% -> 0.65% of fundamental; ratio goes as amplitude^1.16 (+/- 0.07); harmonic over floor x7; frequency 93.91 -> 93.91 Hz
+ID7-LC1: 10 windows to 1.20 s; rocking 0.815 -> 0.4171 g (x2); second harmonic 0.42% -> 0.34% of fundamental; ratio goes as amplitude^0.62 (+/- 0.22); harmonic over floor x5; frequency 110.97 -> 111.09 Hz
+ID8-LC1: f0 112.0; harmonic over the floor in 1 windows; first rows [[8.000000e-02 1.117076e+02 7.796000e-01 7.700000e-03 4.800000e-03
+  6.300000e-03]
+ [1.600000e-01 1.119146e+02 7.459000e-01 9.000000e-04 6.000000e-04
+  4.000000e-04]
+ [2.400000e-01 1.119426e+02 7.039000e-01 9.000000e-04 5.000000e-04
+  5.000000e-04]]
+ID9-LC1: 8 windows to 1.04 s; rocking 0.821 -> 0.4702 g (x2); second harmonic 0.44% -> 0.36% of fundamental; ratio goes as amplitude^0.58 (+/- 0.21); harmonic over floor x5; frequency 110.92 -> 111.05 Hz

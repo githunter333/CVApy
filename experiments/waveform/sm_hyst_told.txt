@@ -1,0 +1,14 @@
+sm_hyst_told: stretch rms 1.6e-07; fitted in 449 s; one step: linear 0.0712, network 0.0095
+burst level  0.1: run alone 0.5 s, error: linear 0.409, 0.422; network 0.193, 0.138
+burst level  0.3: run alone 0.5 s, error: linear 0.352, 0.345; network 0.120, 0.082
+burst level  1.0: run alone 0.5 s, error: linear 0.270, 0.250; network 0.066, 0.047
+burst level  4.0: run alone 0.5 s, error: linear 0.279, 0.299; network 0.040, 0.033
+target 0.3x (linear control 0.713): pass 0: model fit 0.008; on the chain 0.186
+target 0.3x (linear control 0.713): pass 1: model fit 0.003; on the chain 0.242
+target 0.3x (linear control 0.713): pass 2: model fit 0.003; on the chain 0.198
+target 1.0x (linear control 0.540): pass 0: model fit 0.004; on the chain 0.080
+target 1.0x (linear control 0.540): pass 1: model fit 0.003; on the chain 0.049
+target 1.0x (linear control 0.540): pass 2: model fit 0.003; on the chain 0.046
+target 4.0x (linear control 0.431): pass 0: model fit 0.005; on the chain 0.070
+target 4.0x (linear control 0.431): pass 1: model fit 0.003; on the chain 0.044
+target 4.0x (linear control 0.431): pass 2: model fit 0.003; on the chain 0.028

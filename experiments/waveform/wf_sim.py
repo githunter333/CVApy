@@ -34,18 +34,40 @@ def _system(substeps):
 
 
 def simulate(u, cubic=ALPHA, substeps=20, noise=0.0, seed=0, d_ref=D_REF,
-             softness=0.0, gap=0.0):
+             softness=0.0, gap=0.0, smooth=0.0, hyst=0.0,
+             slip=(0.1e-7, 4e-7), n_slip=8):
     """Accelerations (N, 6) and joint stretch (N,) for force u (N,), from rest.
 
     softness : fraction by which the joint spring is softer in tension
                (stretch > 0) than in compression; the bilinear joint.
     gap      : dead zone; the joint spring gives no force while the stretch
                is within +/- gap, and acts on the excess beyond it. The
-               damper across the joint stays."""
+               damper across the joint stays.
+    smooth   : with softness, the stretch over which the stiffness passes
+               from its compression to its tension value (a logistic
+               step in stiffness); 0 is the sharp bilinear joint. Far
+               below this stretch the joint is nearly linear.
+    hyst     : hysteresis: n_slip springs in parallel, each in series with
+               a slider (an Iwan model), together hyst * the joint
+               stiffness while none slips. The sliders give way at
+               stretches spread between slip[0] and slip[1], so the joint
+               softens and loses energy each cycle as the motion grows."""
     K, beta, b, g, k0, Ad, Bu, Bg = _system(substeps)
     k3 = cubic * k0 / d_ref ** 2
     ks = softness * k0
     ja, jb = JOINT
+    kj = hyst * k0 / n_slip
+    dj = np.geomspace(slip[0], slip[1], n_slip)
+    z = np.zeros(n_slip)
+    ln2 = np.log(2.0)
+
+    def joint(d):
+        f = k3 * d * d * d - k0 * min(max(d, -gap), gap)
+        if smooth:
+            f -= ks * smooth * (np.logaddexp(0.0, d / smooth) - ln2)
+        else:
+            f -= ks * max(d, 0.0)
+        return f
     u = np.asarray(u, float)
     N = len(u)
     x = np.zeros(2 * N_DOF)
@@ -53,14 +75,16 @@ def simulate(u, cubic=ALPHA, substeps=20, noise=0.0, seed=0, d_ref=D_REF,
     stretch = np.zeros(N)
     for i in range(N):
         d = x[jb] - x[ja]
-        fn = k3 * d ** 3 - ks * max(d, 0.0) - k0 * min(max(d, -gap), gap)
+        fn = joint(d) + kj * z.sum()
         stretch[i] = d
         acc[i] = b * u[i] - K @ x[:N_DOF] - beta * (K @ x[N_DOF:]) + g * fn
         ui = u[i]
         for _ in range(substeps):
-            d = x[jb] - x[ja]
-            x = Ad @ x + Bu * ui + Bg * (k3 * d * d * d - ks * max(d, 0.0)
-                                         - k0 * min(max(d, -gap), gap))
+            dn = x[jb] - x[ja]
+            if hyst:
+                z = np.clip(z + (dn - d), -dj, dj)
+            d = dn
+            x = Ad @ x + Bu * ui + Bg * (joint(d) + kj * z.sum())
     if noise:
         rng = np.random.default_rng(seed)
         acc = acc + noise * acc.std(axis=0) * rng.standard_normal(acc.shape)

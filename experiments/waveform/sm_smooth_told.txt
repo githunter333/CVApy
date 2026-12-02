@@ -1,0 +1,14 @@
+sm_smooth_told: stretch rms 2e-07; fitted in 436 s; one step: linear 0.0837, network 0.0084
+burst level  0.1: run alone 0.5 s, error: linear 0.236, 0.215; network 0.175, 0.121
+burst level  0.3: run alone 0.5 s, error: linear 0.234, 0.218; network 0.138, 0.085
+burst level  1.0: run alone 0.5 s, error: linear 0.235, 0.240; network 0.090, 0.050
+burst level  4.0: run alone 0.5 s, error: linear 0.279, 0.327; network 0.027, 0.032
+target 0.3x (linear control 0.779): pass 0: model fit 0.015; on the chain 0.248
+target 0.3x (linear control 0.779): pass 1: model fit 0.004; on the chain 0.325
+target 0.3x (linear control 0.779): pass 2: model fit 0.004; on the chain 0.351
+target 1.0x (linear control 0.728): pass 0: model fit 0.005; on the chain 0.157
+target 1.0x (linear control 0.728): pass 1: model fit 0.003; on the chain 0.168
+target 1.0x (linear control 0.728): pass 2: model fit 0.003; on the chain 0.132
+target 4.0x (linear control 0.636): pass 0: model fit 0.004; on the chain 0.045
+target 4.0x (linear control 0.636): pass 1: model fit 0.003; on the chain 0.018
+target 4.0x (linear control 0.636): pass 2: model fit 0.003; on the chain 0.009

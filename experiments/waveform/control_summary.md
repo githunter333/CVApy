@@ -204,6 +204,39 @@ Table: Chain with the joint 80% softer in tension. Model error run alone over un
 
 **On the dumbbell records.** The same three forms were fitted to the measured ringdowns (rocking mode, 12 records). The scale-free forms read the rocking frequency and damping better (median frequency error 0.31 Hz plain, 0.19 told the level, 0.17 not told; damping error 0.14, 0.09, 0.09% of critical), but run alone they are no better: the whole-record free run is 0.35 plain, 0.40 and 0.39 scale-free, and the linear model's 0.26 is the best. So the model that runs alone, which control needs, is still missing on those records. Details are in the dumbbell report.
 
+**A joint like the dumbbell's.** The measured joint is bilinear in kind but on a smooth curve, with hysteretic damping (N. Hunter). On a simulated joint of that kind the result reverses. The simulated joint: the stiffness passes smoothly from its compression value to 80% less in tension over a stretch of 1e-7 (the rms stretch in training is 2e-7), so it is nearly linear at low level and nearly bilinear at high level. Hysteresis is 8 springs with sliders in parallel (an Iwan model), together 30% of the joint stiffness, giving way at stretches from 1e-8 to 4e-7.
+
+| Run alone, error over 0.5 s | 0.1× | 0.3× | 1× | 4× |
+|---|---|---|---|---|
+| Smooth joint: linear model, same record | 22 to 24% | 22 to 23% | 24% | 28 to 33% |
+| Smooth joint: plain network | 1 to 3% | 1 to 3% | 1 to 2% | 2 to 3% |
+| Smooth joint: scale-free, told the level | 12 to 18% | 9 to 14% | 5 to 9% | 3% |
+| Smooth joint: scale-free, not told | 29 to 38% | 27 to 36% | 20 to 29% | 10% |
+| With hysteresis: linear model, same record | 41 to 42% | 35% | 25 to 27% | 28 to 30% |
+| With hysteresis: plain network | 15 to 16% | 9% | 4 to 5% | 2 to 3% |
+| With hysteresis: scale-free, told the level | 14 to 19% | 8 to 12% | 5 to 7% | 3 to 4% |
+| With hysteresis: scale-free, not told | 46 to 51% | 38 to 42% | 25 to 27% | 14 to 15% |
+
+| Control, error at mass 6, first try (after two corrections) | 0.3× | 1× | 4× |
+|---|---|---|---|
+| Smooth joint: linear, same record | 78% | 73% | 64% |
+| Smooth joint: plain network | 2.4% (0.6%) | 2.4% (0.6%) | 2.1% (0.6%) |
+| Smooth joint: scale-free, told the level | 25% (35%) | 16% (13%) | 4.5% (0.9%) |
+| Smooth joint: scale-free, not told | 97% (diverges) | 60% (diverges) | 21% (27%) |
+| With hysteresis: linear, same record | 71% | 54% | 43% |
+| With hysteresis: plain network | 10% (2.7%) | 5.2% (1.0%) | 3.3% (0.8%) |
+| With hysteresis: scale-free, told the level | 19% (20%) | 8.0% (4.6%) | 7.0% (2.8%) |
+| With hysteresis: scale-free, not told | 74% (diverges) | 51% (diverges) | 24% (11%) |
+
+- On a smooth joint the plain network is the best form at every level, and the form not told the level is the worst, worse than the linear model at low level. That is the reverse of the sharp bilinear joint.
+- The plain network has no low-level problem here, because the smooth joint is nearly linear at low level and the linear part carries it.
+- Hysteresis brings a low-level error back (15% run alone at 0.1×, 10% control at 0.3× on the first try). With 4 lags the model sees 1.6 ms, far less than a cycle of the lowest mode (10 ms), so it cannot see where the motion last turned.
+- One training run per form and one target per level.
+
+![Error run alone by level, three forms of the network. Left: smooth joint. Right: the same with hysteresis.](/Users/nhunterjr/Code/python/CVApy/experiments/waveform/waveform_smooth_joint.png){width=6.5in}
+
+The scale-free form not told the level is therefore a tool for sharp, level-free nonlinearities only. On the dumbbell records the second harmonic of the rocking mode falls roughly in proportion to the amplitude, which confirms the smooth curve there.
+
 # The three cases together
 
 | Nonlinearity | Network control, best first try | Where it fails |
