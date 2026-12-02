@@ -26,7 +26,7 @@ The program that made the r6dof records is not on this machine, so those records
 # The model
 
 - **Training record:** 60 s of random force. The level is redrawn every half second between 0.1 and 1.5, and 15% of the half seconds are silent so that free decays are seen. Noise of 0.5% of each channel's rms is added. Spring stretch: rms 1.0e-7, peak 4.8e-7.
-- **Form:** the next sample of all six responses from the last 4 samples of the responses and of the force, and the force now. A linear part by least squares plus a network (3 layers of 128) on what the linear part leaves, then tuned over 10 steps of its own predictions. This is the unchanged `cva_nn.NarxModel`; the fit took about 7 minutes.
+- **Form:** the next sample of all six responses from the last 4 samples of the responses and of the force, and the force now. A linear part by least squares plus a network (3 layers of 128) on what the linear part leaves, then tuned over 10 steps of its own predictions. The next section gives the form in full. This is the unchanged `cva_nn.NarxModel`; the fit took about 7 minutes.
 - **Linear models for comparison:** the linear part alone fitted to the same record, and a linear model fitted to a separate 20 s record at a tenth of the level, as a conventional low-level characterisation would give.
 
 | | Linear, same record | Network |
@@ -37,6 +37,47 @@ The program that made the r6dof records is not on this machine, so those records
 Table: Model error as a share of the response rms.
 
 The second row is the one that matters here. Eight lags gave the same figures as four.
+
+# The form of the network
+
+The model predicts the next sample of the six accelerations from recent samples of the accelerations and of the force. It is a linear model with a network added to it:
+
+$$y(t+1) = A\,x(t) + b + N\big(x(t)\big)$$
+
+**What the model sees.** The vector $x(t)$ holds 29 numbers:
+
+- the six accelerations at each of the last 4 samples, $y(t), y(t-1), y(t-2), y(t-3)$ (24 numbers);
+- the force at the sample being predicted, $u(t+1)$, and at the 4 samples before it (5 numbers).
+
+Each of the 29 is scaled to zero mean and unit spread over the training record, and each output by its rms.
+
+**The linear part.** $A$ (6 by 29) and $b$ are fitted by least squares, 180 coefficients. Alone, this is the "linear, same record" model of the comparisons. Its 24 response coefficients per output give 24 poles.
+
+**The network.** $N$ is a plain feed-forward network on the same 29 inputs:
+
+| Layer | Size | Function |
+|---|---|---|
+| Input | 29 | scaled responses and force |
+| Hidden 1 | 128 | tanh |
+| Hidden 2 | 128 | tanh |
+| Hidden 3 | 128 | tanh |
+| Output | 6 | linear |
+
+Table: Layers of the network; 37,638 weights in all.
+
+- It has no memory of its own. All memory is in the 4 lagged samples it is given.
+- It is trained on what the linear part leaves over, scaled to unit size, so a small nonlinear part is not lost beside the linear response.
+- Its last layer starts at zero, so training starts from the linear model.
+- tanh is smooth, so the model has slopes everywhere; these give the local poles in the analysis work and the gradients used here to find the drive.
+
+**Training, in two stages.**
+
+1. *One step ahead.* Mean squared error of the next sample, measured history in. Adam, step size 0.002 falling to zero along a cosine, batches of 1024 samples, 120 passes through the record. A tenth of the record is held back, in 20 short stretches spread along it, and the network kept is the one with the lowest error on those.
+2. *Ten steps ahead.* Training continues with the model run 10 samples on its own predictions from points in the measured record, error averaged over the 10 steps, step size 0.0003, 30 passes (the fit's default), gradients clipped. The linear part is not changed. This stage is what makes the model usable run alone.
+
+All arithmetic is in double precision. This is the `NarxModel` class in `cva_nn.py`, unchanged.
+
+**In use for control.** The model is started from rest and each prediction is fed back as the next step's history, for all 1250 samples of the transient. The force history is the only unknown, and the gradient of the error with respect to it is taken back through the 1250 steps.
 
 # Finding the drive
 
