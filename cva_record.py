@@ -150,7 +150,8 @@ def _count_lines(path: Path) -> int:
 
 def sniff_record(path, probe_rows: int = 40) -> RecordInfo:
     """
-    Describe a text record from a probe of its first rows.
+    Describe a text record from a probe of its first rows (or a MATLAB
+    .mat file holding one matrix, samples by channels).
 
     Finds the header depth, the delimiter, the channel names and units when
     the file carries them, and whether column 0 is a uniformly sampled time
@@ -160,6 +161,8 @@ def sniff_record(path, probe_rows: int = 40) -> RecordInfo:
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f'Not found: {p}')
+    if p.suffix.lower() == '.mat':
+        return _sniff_mat(p)
 
     with open(p, 'r', errors='replace') as fh:
         probe = []
@@ -295,8 +298,52 @@ def find_pair(path) -> Tuple[Optional[Path], str]:
 # reading
 # =============================================================================
 
+def _mat_array(path) -> Tuple[str, np.ndarray]:
+    """The record in a MATLAB file: its largest real numeric matrix, as
+    (name, samples by channels). A matrix wider than long is turned, and
+    columns with no numbers in them are dropped."""
+    from scipy.io import loadmat
+    try:
+        d = loadmat(str(path))
+    except NotImplementedError:
+        raise ValueError(f'{Path(path).name} is a MATLAB v7.3 file, which '
+                         f'is not read here; save it as v7 or as text.')
+    best = None
+    for k, v in d.items():
+        if (k.startswith('__') or not isinstance(v, np.ndarray)
+                or v.ndim != 2 or v.dtype.kind not in 'fiu' or v.size < 2):
+            continue
+        if best is None or v.size > best[1].size:
+            best = (k, v)
+    if best is None:
+        raise ValueError(f'No numeric matrix found in {Path(path).name}')
+    name, a = best
+    if a.shape[0] < a.shape[1]:
+        a = a.T
+    a = np.asarray(a, float)
+    # a channel that was not recorded is stored as NaN throughout; leave it
+    # out, so that it is not offered as a response
+    return name, a[:, np.isfinite(a).any(axis=0)]
+
+
+def _sniff_mat(p: Path) -> RecordInfo:
+    """Describe a MATLAB record (the whole file is read; they are small)."""
+    name, a = _mat_array(p)
+    info = RecordInfo(path=p, n_col=a.shape[1], n_samp=a.shape[0])
+    if a.shape[1] > 1 and a.shape[0] >= 3:
+        d = np.diff(a[:40, 0])
+        if np.all(d > 0) and np.std(d) / max(abs(np.mean(d)), 1e-30) \
+                < TIME_UNIFORM_RTOL:
+            info.time_col = 0
+            info.fs = float(1.0 / np.median(d))
+            info.t0 = float(a[0, 0])
+    return info
+
+
 def read_array(info: RecordInfo) -> np.ndarray:
     """Read a record to (n_samp, n_col), honouring header depth and layout."""
+    if Path(info.path).suffix.lower() == '.mat':
+        return _mat_array(info.path)[1]
     a = np.loadtxt(str(info.path), skiprows=info.skiprows,
                    delimiter=info.delimiter)
     a = np.atleast_1d(a)

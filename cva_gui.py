@@ -1343,7 +1343,7 @@ class ParamPanel(QScrollArea):
         start = self.w['data_file'].text() or str(Path.home())
         fn, _ = QFileDialog.getOpenFileName(
             self, 'Select data record', start,
-            'Text data (*.txt *.dat *.csv);;All files (*)')
+            'Records (*.txt *.dat *.csv *.mat);;All files (*)')
         if fn:
             self.w['data_file'].setText(fn)
             self.w['pair_file'].setText('')
