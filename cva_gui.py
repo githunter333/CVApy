@@ -915,6 +915,81 @@ def add_grids(fig):
         ax.set_axisbelow(True)
 
 
+def _texts(fig, r):
+    """(suptitle box or None, [(axes, title, title box, axes box)])."""
+    sup = getattr(fig, '_suptitle', None)
+    sup = sup.get_window_extent(r) if sup is not None and sup.get_text() \
+        else None
+    out = []
+    for ax in fig.axes:
+        if ax.get_label() == '<colorbar>' or not ax.title.get_text():
+            continue
+        out.append((ax, ax.title, ax.title.get_window_extent(r),
+                    ax.get_window_extent(r)))
+    return sup, out
+
+
+def fit_titles(fig):
+    """Keep the words on a page from running into each other: a panel title
+    wider than its panel is wrapped, crowded tick labels along the bottom
+    are slanted, the panels are moved down until the page title clears them, and the rows are spread until a panel's title
+    clears the labels of the panel above. A page that manages its own
+    layout (constrained) is left alone."""
+    import textwrap
+    try:
+        if fig.get_layout_engine() is not None and \
+                not fig.get_layout_engine().adjust_compatible:
+            return
+        r = fig.canvas.get_renderer()
+        # 1. wrap the wide titles
+        for ax, ti, tb, ab in _texts(fig, r)[1]:
+            room = 1.08 * ab.width
+            if tb.width > room and ab.width > 0:
+                lines = ti.get_text().split('\n')
+                n = max(int(max(map(len, lines)) * room / tb.width), 12)
+                ti.set_text(textwrap.fill(' '.join(lines), n))
+        # tick labels along the bottom that run into each other: slanted
+        for ax in fig.axes:
+            lab = [l for l in ax.get_xticklabels()
+                   if l.get_visible() and l.get_text()]
+            box = [l.get_window_extent(r) for l in lab]
+            if any(a.x1 > b.x0 + 1 and a.x0 < b.x0
+                   for a, b in zip(box, box[1:])) \
+                    and not any(l.get_rotation() for l in lab):
+                for l in lab:
+                    l.set_rotation(45)
+                    l.set_ha('right')
+        # 2. rows apart, 3. everything below the page title
+        pad = 0.012 * fig.bbox.height
+        for _ in range(8):
+            sup, items = _texts(fig, r)
+            if not items:
+                return
+            sp = fig.subplotpars
+            clash = False
+            for ax, ti, tb, ab in items:
+                for other in fig.axes:
+                    if other is ax or other.get_label() == '<colorbar>':
+                        continue
+                    ob = other.get_tightbbox(r)
+                    if ob is not None and ob.y0 >= ab.y1 - 1 \
+                            and tb.overlaps(ob) and tb.y1 > ob.y0 + 1:
+                        clash = True
+            top = max(tb.y1 for _, _, tb, _ in items)
+            low = sup is not None and top > sup.y0 - pad
+            if not clash and not low:
+                return
+            kw = {}
+            if clash:
+                kw['hspace'] = (sp.hspace or 0.2) * 1.3 + 0.05
+            if low:
+                kw['top'] = max(sp.top - (top - sup.y0 + pad)
+                                / fig.bbox.height, 0.5)
+            fig.subplots_adjust(**kw)
+    except Exception:              # a layout is never worth a lost page
+        pass
+
+
 class FigureTab(QWidget):
     """One figure with its toolbar. A figure taller than it is wide (a page
     with many rows of panels) keeps its proportions and scrolls; any other
@@ -927,6 +1002,7 @@ class FigureTab(QWidget):
         super().__init__(parent)
         self.fig = fig
         add_grids(fig)
+        fit_titles(fig)
         w, h = fig.get_size_inches()
         self._aspect = float(h) / float(w)
         self._size = (float(w), float(h))

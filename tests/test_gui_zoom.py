@@ -67,3 +67,22 @@ def test_every_plain_panel_gets_gridlines():
     add_grids(fig)
     assert all(g.get_visible() for g in a.get_xgridlines() + a.get_ygridlines())
     assert not any(g.get_visible() for g in b.get_xgridlines())
+
+
+def test_wide_titles_are_wrapped_and_clear_the_page_title():
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from cva_gui import fit_titles
+    fig = Figure(figsize=(10, 6))
+    FigureCanvasAgg(fig)
+    a, b = fig.subplots(1, 2)
+    a.set_title('a description of this panel that is far too long to fit '
+                'above it and would run across the panel beside it')
+    b.set_title('short')
+    fig.suptitle('the page title\nwith a second line')
+    fig.subplots_adjust(top=0.97)
+    fit_titles(fig)
+    r = fig.canvas.get_renderer()
+    box = a.title.get_window_extent(r)
+    assert box.width <= 1.1 * a.get_window_extent(r).width
+    assert box.y1 < fig._suptitle.get_window_extent(r).y0

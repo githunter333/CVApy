@@ -93,6 +93,11 @@ Every panel on every page has light gridlines (added by `add_grids` in
 `cva_gui.py` where the plotting code drew none); the title of the amplitude
 page names the coupled pairs of modes, or says none was found.
 
+Text on a page is kept from running together (`fit_titles` in
+`cva_gui.py`): a panel title wider than its panel is wrapped, crowded tick
+labels are slanted, and the panels are moved until the page title and the
+labels of the row above are clear.
+
 **Zooming** — on any page, the mouse wheel zooms the panel under the cursor,
 about the cursor; hold `x` or `y` to zoom that direction alone (on a page
 tall enough to scroll, the wheel scrolls the page and Ctrl+wheel zooms).
