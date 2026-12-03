@@ -151,3 +151,44 @@ def test_softening_and_coupling_are_found():
                                       ladder(None, _decay(), FS)))
     assert all(not (p['r'] >= 0.5 and p['swing'] >= 5e-4 * 150)
                for p in res0['pairs'] if np.isfinite(p['r']))
+
+
+def _driven(k3, n=80000, fs=1000.0, seed=3):
+    """One mass on a spring (40 Hz, 1% damping) with a cubic term, driven
+    by random force whose level changes every two seconds. Returns time,
+    force and acceleration."""
+    rng = np.random.default_rng(seed)
+    lev = np.repeat(rng.uniform(0.2, 2.0, n // 2000 + 1), 2000)[:n]
+    u = lev * rng.standard_normal(n)
+    w, z, sub = 2 * np.pi * 40.0, 0.01, 8
+    h = 1.0 / fs / sub
+    x = v = 0.0
+    acc = np.zeros(n)
+    for i in range(n):
+        for _ in range(sub):
+            a = u[i] - 2 * z * w * v - w * w * x - k3 * x ** 3
+            v += h * a
+            x += h * v
+        acc[i] = a
+    return np.arange(n) / fs, u, acc[:, None]
+
+
+def test_hardening_is_found_in_a_driven_record_and_not_in_a_linear_one():
+    from cva_coupling import amplitude_and_coupling, describe_amplitude
+    out = {}
+    for name, k3 in (('linear', 0.0), ('cubic', 1e12)):
+        t, u, y = _driven(k3)
+        lad = ladder(u, y, 1000.0, time=t)
+        trk = tracks(consensus(lad))
+        res = amplitude_and_coupling(t, y, 1000.0, lad, trk, u=u)
+        assert res['kind'] == 'random'
+        m = min(res['modes'], key=lambda m: abs(m['freq'] - 41))
+        assert m['clear'] and abs(m['freq'] - 41) < 3
+        out[name] = (m, '\n'.join(describe_amplitude(res)))
+    lin, text = out['linear']
+    assert abs(lin['change']) < 0.1 and 'hardening' not in text
+    cub, text = out['cubic']
+    assert cub['change'] > 0.5 and cub['slope'] > 5 * cub['slope_se']
+    assert 'hardening' in text
+    # frequency rises bin by bin, with one slip allowed
+    assert (np.diff(cub['f']) > 0).sum() >= len(cub['f']) - 2

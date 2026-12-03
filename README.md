@@ -924,9 +924,33 @@ a nonlinear structure for the modes the ladder agreed on:
   when the correlation is 0.5 or more and the swing at least 0.05% of the
   fast frequency. The fit allows any phase between the two.
 
+That is how a free decay is read. In a record driven throughout (random
+vibration) the response at any moment is mostly forced, and a mode's
+frequency cannot be read from the phase of its signal. The page then uses
+fitted models instead: the record is taken at the sample rate where the
+mode has 8 to 16 samples a cycle, its samples are sorted by the mode's
+amplitude at the time into eight bins of equal count, and a linear model
+(4 lags, with the input if it was measured) is fitted to each bin; its pole
+is the mode's frequency and damping at that amplitude. Error bars come from
+leaving out a fifth of each bin in turn. The log gives the change in
+frequency and in damping for each doubling of amplitude. For coupling the
+samples are sorted by the slow mode's signal instead and the fast mode's
+frequency is read in each bin; a line and a parabola are fitted, since the
+frequency may follow the slow motion itself (a joint that opens one way) or
+only its size (a cubic spring). A pair is marked coupled when a coefficient
+is 4 standard errors or more and the swing at least 0.05% of the fast
+frequency. The bottom panel shows each mode's amplitude along the record.
+The method is chosen by the record: responses alone that die away are read
+as a decay, anything else as driven (`method=` to choose).
+
+On the six-mass simulations (2500 Hz, 60 s, measured base input) the linear
+record shows no trend in any mode and no coupled pair; `r6dofcubic2out`
+shows every mode hardening (0.3 to 1.7% per doubling of amplitude) and the
+175 and 267 Hz modes following the size of the 59 Hz mode's motion.
+
 ```python
 from cva_coupling import amplitude_and_coupling, plot_amplitude, describe_amplitude
-res = amplitude_and_coupling(time, y, fs, lad, trk)
+res = amplitude_and_coupling(time, y, fs, lad, trk, u=u)   # u=None if not measured
 plot_amplitude(res, 'ID1-LC1').savefig('amplitude.png')
 print('\n'.join(describe_amplitude(res)))
 ```

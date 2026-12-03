@@ -74,8 +74,7 @@ def _mean_over(x, n):
     return uniform_filter1d(x, max(int(round(n)), 1), mode='nearest')
 
 
-def amplitude_and_coupling(time, y, fs, lad, trk, ratio=RATIO,
-                           floor=0.02):
+def _decay(time, y, fs, lad, trk, ratio=RATIO, floor=0.02):
     """Frequency against amplitude for each agreed mode, and the coupling
     of each fast mode's frequency to each slower mode's motion.
 
@@ -183,7 +182,220 @@ def amplitude_and_coupling(time, y, fs, lad, trk, ratio=RATIO,
                 half = need
             out.update(fast=j, slow=i, half=half)
             pairs.append(out)
-    return dict(modes=modes, pairs=pairs, time=time, fs=float(fs))
+    return dict(kind='decay', modes=modes, pairs=pairs, time=time,
+                fs=float(fs))
+
+
+def amplitude_and_coupling(time, y, fs, lad, trk, u=None, method='auto',
+                           **kw):
+    """Frequency against amplitude for each agreed mode, and the coupling
+    of each fast mode to each slower one.
+
+    method : 'decay' reads each mode's frequency from the record moment by
+             moment, which suits a free decay (see _decay). 'random' fits
+             a model to the samples at each level of amplitude, which
+             suits a record driven throughout (see _random). 'auto' takes
+             'decay' for responses alone that die away, 'random' otherwise.
+    u      : the measured input, if any; used by 'random'.
+
+    The result's 'kind' says which was used."""
+    y2 = np.asarray(y, float).reshape(len(y), -1)
+    free = u is None or np.asarray(u).size == 0
+    if method == 'auto':
+        n4 = max(len(y2) // 4, 1)
+        dies = (y2[-n4:].std() < 0.5 * y2[:n4].std())
+        method = 'decay' if free and dies else 'random'
+    if method == 'decay':
+        return _decay(time, y, fs, lad, trk, **kw)
+    return _random(time, None if free else u, y, fs, lad, trk, **kw)
+
+
+# =============================================================================
+# a record driven throughout: models fitted to the samples at each level
+# =============================================================================
+
+def _binned_poles(X, Y, key, n_out, lags, fs, f_ref, bins=8, parts=5,
+                  tol=0.08):
+    """The mode near f_ref from a linear model fitted to the rows of each
+    bin of `key` (bins of equal count). Returns the bins' median key,
+    frequency, damping and the standard errors of the two, found by
+    leaving out each of `parts` stretches of the bin in turn; NaN where the
+    mode is not found. None if there are too few rows."""
+    n_x = X.shape[1] + 1
+    bins = int(min(bins, len(X) // (25 * n_x * parts)))
+    if bins < 3:
+        return None
+    sc = np.r_[X.std(0) + 1e-300, 1.0]
+    Xs = np.column_stack([X, np.ones(len(X))]) / sc
+    ny = n_out * lags
+    comp = np.zeros((ny, ny))
+    comp[n_out:, :ny - n_out] = np.eye(ny - n_out)
+
+    def mode(rows):
+        # least squares on the rows themselves: forming X'X would lose a
+        # weak mode beside a strong one
+        try:
+            c = np.linalg.lstsq(Xs[rows], Y[rows], rcond=None)[0].T / sc
+        except np.linalg.LinAlgError:
+            return np.nan, np.nan
+        C = comp.copy()
+        C[:n_out] = c[:, :ny]
+        lam = np.linalg.eigvals(C)
+        lam = lam[lam.imag > 0]
+        if not len(lam):
+            return np.nan, np.nan
+        sp = np.log(lam) * fs
+        f, z = np.abs(sp) / (2 * np.pi), -sp.real / np.abs(sp)
+        k = np.argmin(np.abs(f - f_ref) + 1e3 * (np.abs(z) > 0.2))
+        if abs(f[k] - f_ref) > tol * f_ref or abs(z[k]) > 0.2:
+            return np.nan, np.nan
+        return float(f[k]), float(z[k])
+
+    edges = np.quantile(key, np.linspace(0, 1, bins + 1))
+    out = []
+    for b in range(bins):
+        rows = np.flatnonzero((key >= edges[b]) & (key <= edges[b + 1]))
+        f, z = mode(rows)
+        cut = np.array_split(rows, parts)              # in order of time
+        jk = np.array([mode(np.concatenate(cut[:j] + cut[j + 1:]))
+                       for j in range(parts)])
+        se = np.sqrt((parts - 1) / parts
+                     * ((jk - jk.mean(0)) ** 2).sum(0))
+        out.append((np.median(key[rows]), f, z, se[0], se[1]))
+    return np.array(out).T
+
+
+def _trend(x, f, se):
+    """Weighted straight line through f against x: slope and its standard
+    error (from the points' own errors, widened if they scatter more)."""
+    ok = np.isfinite(f) & np.isfinite(se) & np.isfinite(x)
+    if ok.sum() < 3:
+        return np.nan, np.nan
+    w = 1.0 / np.maximum(se[ok], 1e-3 * np.nanmedian(se[ok]) + 1e-300) ** 2
+    A = np.column_stack([np.ones(ok.sum()), x[ok]])
+    cov = np.linalg.inv(A.T @ (A * w[:, None]))
+    c = cov @ (A.T @ (w * f[ok]))
+    chi = float((w * (f[ok] - A @ c) ** 2).sum() / max(ok.sum() - 2, 1))
+    return float(c[1]), float(np.sqrt(cov[1, 1] * max(chi, 1.0)))
+
+
+def _random(time, u, y, fs, lad, trk, ratio=RATIO, lags=4, bins=8):
+    """As amplitude_and_coupling, for a record driven throughout. The
+    response at any moment is then mostly forced, and a mode's frequency
+    cannot be read from the phase of its signal. Instead the record is cut
+    at the sample rate where the mode has 8 to 16 samples a cycle, the
+    samples are sorted by the mode's amplitude at the time into `bins` of
+    equal count, and a linear model with `lags` lags (and the input, if
+    measured) is fitted to each bin; its pole gives the mode's frequency
+    and damping at that amplitude. For coupling the samples are sorted by
+    the slow mode's signal instead, and the fast mode's frequency is read
+    in each bin; a straight line and a parabola are fitted, since the
+    frequency may follow the slow motion itself or only its size.
+
+    The result has kind 'random'. 'modes': 'freq', 'clear', 'amp', 'f',
+    'f_se', 'zeta', 'zeta_se' (per bin), 'slope' and 'slope_se' (% change
+    in frequency for each doubling of amplitude), 'z_slope', 'z_slope_se'
+    (damping, % of critical per doubling), 'change' (last bin less the
+    first, %), 'envelope'. 'pairs': 'fast', 'slow', 'x' (slow signal),
+    'f', 'f_se', 'gain' (Hz per unit), 'curve' (Hz per unit squared), 't'
+    (the larger of the two coefficients over its standard error), 'even'
+    (True when the parabola is the surer), 'swing' (Hz, range of the
+    fitted curve over the bins), 'fit'."""
+    from cva_nn import regressors
+    from cva_nn_run import decimated
+    time = np.asarray(time, float)
+    y = np.asarray(y, float)
+    if y.ndim == 1:
+        y = y[:, None]
+    y = y - y.mean(0)
+    n_out = y.shape[1]
+    freqs = [float(np.median(tr['freq'])) for tr in trk]
+    clear = [len(tr['index']) >= 6 and float(np.mean(np.sort(
+        tr['zeta'])[:max(len(tr['zeta']) // 3, 1)])) < ZETA_MAX
+        for tr in trk]
+    rungs = {}
+
+    def rung(f):
+        """The record at the rate that gives f 8 to 16 samples a cycle."""
+        q = 1
+        while fs / (2 * q) / f >= 8 and len(y) // (2 * q) > 2000:
+            q *= 2
+        if q not in rungs:
+            lead = 0 if (u is None or q == 1) else lags // 2
+            if q == 1:
+                tq, uq, yq = time, u, y
+            else:
+                tq, uq, yq = decimated(
+                    time, np.zeros((len(y), 0)) if u is None else u, y, q,
+                    lead=lead)
+                uq = None if u is None else uq
+            X, Y, tgt = regressors(uq, yq, lags)
+            rungs[q] = (tq[tgt], X, Y, fs / q)
+        return rungs[q]
+
+    modes = []
+    for k, tr in enumerate(trk):
+        half = _half_band(freqs, k)
+        z = _modal(y, tr['shape'], *_limits(freqs[k], half, fs), fs)
+        env = _mean_over(np.abs(z), 8 * fs / freqs[k])
+        m = dict(freq=freqs[k], half=half, signal=z.real, analytic=z,
+                 envelope=env, clear=bool(clear[k]), change=np.nan,
+                 slope=np.nan, slope_se=np.nan, z_slope=np.nan,
+                 z_slope_se=np.nan)
+        if m['clear']:
+            tq, X, Y, fq = rung(freqs[k])
+            got = _binned_poles(X, Y, np.interp(tq, time, env), n_out, lags,
+                                fq, freqs[k], bins=bins)
+            if got is None or np.isfinite(got[1]).sum() < 3:
+                m['clear'] = False
+            else:
+                amp, f, zt, f_se, z_se = got
+                ok = np.isfinite(f)
+                base = f[ok][0]
+                sl, se = _trend(np.log2(amp), 100 * (f / base - 1),
+                                100 * f_se / base)
+                zs, zse = _trend(np.log2(amp), 100 * zt, 100 * z_se)
+                m.update(amp=amp, f=f, zeta=zt, f_se=f_se, zeta_se=z_se,
+                         quiet=float(base), slope=sl, slope_se=se,
+                         z_slope=zs, z_slope_se=zse,
+                         change=100 * (f[ok][-1] / base - 1),
+                         a_range=(float(amp[0]), float(amp[-1])))
+        modes.append(m)
+
+    pairs = []
+    for j, mf in enumerate(modes):
+        for i, ms in enumerate(modes):
+            if mf['freq'] < ratio * ms['freq'] or not ms['clear'] \
+                    or not mf['clear']:
+                continue
+            tq, X, Y, fq = rung(mf['freq'])
+            got = _binned_poles(X, Y, np.interp(tq, time, ms['signal']),
+                                n_out, lags, fq, mf['freq'], bins=bins)
+            out = dict(fast=j, slow=i, t=np.nan, swing=np.nan, gain=np.nan,
+                       curve=np.nan, even=False)
+            if got is not None and np.isfinite(got[1]).sum() >= 4:
+                x, f, _, f_se, _ = got
+                ok = np.isfinite(f) & np.isfinite(f_se)
+                w = 1.0 / np.maximum(f_se[ok],
+                                     1e-3 * np.median(f_se[ok]) + 1e-300) ** 2
+                A = np.column_stack([np.ones(ok.sum()), x[ok], x[ok] ** 2])
+                cov = np.linalg.inv(A.T @ (A * w[:, None]))
+                c = cov @ (A.T @ (w * f[ok]))
+                chi = float((w * (f[ok] - A @ c) ** 2).sum()
+                            / max(ok.sum() - 3, 1))
+                se = np.sqrt(np.diag(cov) * max(chi, 1.0))
+                tt = np.abs(c[1:]) / se[1:]
+                fit = c[0] + c[1] * x + c[2] * x ** 2
+                out.update(x=x, f=f, f_se=f_se, fit=fit, mean=float(c[0]),
+                           gain=float(c[1]), curve=float(c[2]),
+                           t=float(tt.max()), even=bool(tt[1] > tt[0]),
+                           swing=float(np.ptp(fit)))
+            pairs.append(out)
+    return dict(kind='random', modes=modes, pairs=pairs, time=time,
+                fs=float(fs), measured=u is not None)
+
+
+SURE = 4.0           # coefficient over its standard error, to be called sure
 
 
 def _pair(time, y, fs, shape, mf, ms, half, floor):
@@ -223,11 +435,56 @@ def _pair(time, y, fs, shape, mf, ms, half, floor):
 
 
 def _coupled(p, fast, strong=STRONG):
+    if 'r' not in p:                     # a driven record: see _random
+        return (np.isfinite(p['t']) and p['t'] >= SURE
+                and p['swing'] >= SWING * fast['freq'])
     return p['r'] >= strong and p['swing'] >= SWING * fast['freq']
+
+
+def _describe_random(res):
+    out = ['Frequency and damping against amplitude (a model fitted to the '
+           'samples at each level; change for each doubling of amplitude):']
+    for m in res['modes']:
+        if not m['clear']:
+            out.append(f"  {m['freq']:10.4g} Hz: not read (weak, heavily "
+                       f"damped, or not found at every level)")
+            continue
+        sure = abs(m['slope']) >= 3 * m['slope_se'] \
+            and abs(m['change']) >= 0.1
+        word = 'hardening' if m['slope'] > 0 else 'softening'
+        zmed = 100 * np.nanmedian(m['zeta'])
+        zsure = (abs(m['z_slope']) >= 3 * m['z_slope_se']
+                 and abs(m['z_slope']) >= max(0.02, 0.05 * abs(zmed)))
+        out.append(
+            f"  {m['freq']:10.4g} Hz: frequency {m['slope']:+.3f}% "
+            f"(+/- {m['slope_se']:.3f}) per doubling, {m['change']:+.2f}% "
+            f"over amplitude {m['a_range'][0]:.3g} to {m['a_range'][1]:.3g}"
+            + (f' ({word})' if sure else ' (no clear trend)')
+            + f"; damping {zmed:.2f}%, "
+              f"{m['z_slope']:+.3f} (+/- {m['z_slope_se']:.3f}) per doubling"
+            + (' (changes with amplitude)' if zsure else ''))
+    done = [p for p in res['pairs'] if np.isfinite(p['t'])]
+    if not done:
+        out.append('Coupling: no fast and slow pair of modes to examine.')
+        return out
+    out.append('Coupling (a fast mode\'s frequency against a slow mode\'s '
+               'motion at the same moment):')
+    for p in sorted(done, key=lambda p: -p['t']):
+        mf, ms = res['modes'][p['fast']], res['modes'][p['slow']]
+        how = ('follows the size of the slow motion' if p['even']
+               else 'follows the slow motion')
+        out.append(
+            f"  {mf['freq']:8.4g} Hz with {ms['freq']:.4g} Hz: swing "
+            f"{p['swing']:.3g} Hz ({100 * p['swing'] / mf['freq']:.3f}%), "
+            f"{p['t']:.1f} standard errors"
+            + (f'  <- coupled, {how}' if _coupled(p, mf) else ''))
+    return out
 
 
 def describe_amplitude(res, strong=STRONG):
     """The findings as lines of text."""
+    if res.get('kind') == 'random':
+        return _describe_random(res)
     out = ['Frequency against amplitude (loudest quarter of the times less '
            'the quietest):']
     for m in res['modes']:
@@ -266,6 +523,8 @@ def plot_amplitude(res, title='', fig=None, dpi=None, strong=STRONG):
     strongly coupled pair, the fast mode's frequency against the slow
     motion and a stretch of both along time."""
     import matplotlib.pyplot as plt
+    if res.get('kind') == 'random':
+        return _plot_random(res, title, fig, dpi)
     modes, pairs = res['modes'], res['pairs']
     fig = fig or plt.figure(figsize=(14, 10), dpi=dpi)
     g = fig.add_gridspec(2, 3, width_ratios=(1.15, 1.0, 1.0))
@@ -384,6 +643,120 @@ def plot_amplitude(res, title='', fig=None, dpi=None, strong=STRONG):
             a.set_yticks([])
     fig.suptitle((title + ': ' if title else '')
                  + 'frequency against amplitude, and coupling between modes',
+                 fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def _plot_random(res, title='', fig=None, dpi=None):
+    """The page for a record driven throughout (see _random)."""
+    import matplotlib.pyplot as plt
+    modes, pairs = res['modes'], res['pairs']
+    fig = fig or plt.figure(figsize=(14, 10), dpi=dpi)
+    g = fig.add_gridspec(2, 3, width_ratios=(1.15, 1.0, 1.0))
+    a_f = fig.add_subplot(g[0, 0])
+    a_z = fig.add_subplot(g[1, 0], sharex=a_f)
+    a_g = fig.add_subplot(g[0, 1])
+    a_s = fig.add_subplot(g[0, 2])
+    a_t = fig.add_subplot(g[1, 1:])
+    col = plt.cm.tab10(np.arange(len(modes)) % 10)
+    shown = [(m, c) for m, c in zip(modes, col) if m['clear']]
+
+    for m, c in shown:
+        a_f.errorbar(m['amp'], 100 * (m['f'] / m['quiet'] - 1),
+                     100 * m['f_se'] / m['quiet'], fmt='.-', ms=5, lw=1.0,
+                     capsize=2, color=c,
+                     label=f"{m['freq']:.4g} Hz ({m['slope']:+.2f}% per "
+                           f"doubling)")
+        a_z.errorbar(m['amp'], 100 * m['zeta'], 100 * m['zeta_se'],
+                     fmt='.-', ms=5, lw=1.0, capsize=2, color=c,
+                     label=f"{m['freq']:.4g} Hz")
+    a_f.set_xscale('log')
+    a_f.axhline(0, color='0.6', lw=0.6)
+    a_f.set_ylabel('frequency, % from its value at the lowest level')
+    a_f.set_title('frequency against the mode\'s own amplitude (rising to '
+                  'the right:\nhardening). A model fitted to the samples '
+                  'at each level', fontsize=10)
+    a_z.set_ylabel('damping, % of critical')
+    a_z.set_xlabel('amplitude of the mode (units of the responses)')
+    for a in (a_f, a_z):
+        a.grid(alpha=0.3, which='both')
+        if shown:
+            a.legend(fontsize=7, loc='best')
+
+    # --- the grid of coupling: swing, coloured by how sure it is
+    n = len(modes)
+    T = np.full((n, n), np.nan)
+    for p in pairs:
+        T[p['fast'], p['slow']] = p['t']
+    im = a_g.imshow(np.ma.masked_invalid(T), vmin=0, vmax=10, cmap='YlOrRd',
+                    origin='lower', aspect='auto')
+    for p in pairs:
+        if not np.isfinite(p['t']):
+            continue
+        mf = modes[p['fast']]
+        a_g.text(p['slow'], p['fast'],
+                 f"{100 * p['swing'] / mf['freq']:.2f}%", ha='center',
+                 va='center', fontsize=8,
+                 color='w' if p['t'] > 6 else 'k')
+        if _coupled(p, mf):
+            a_g.add_patch(plt.Rectangle((p['slow'] - 0.5, p['fast'] - 0.5),
+                                        1, 1, fill=False, ec='k', lw=2))
+    names = [f"{m['freq']:.4g}" for m in modes]
+    a_g.set_xticks(range(n))
+    a_g.set_xticklabels(names, rotation=60, fontsize=8)
+    a_g.set_yticks(range(n))
+    a_g.set_yticklabels(names, fontsize=8)
+    a_g.set_xlabel('slow mode, Hz')
+    a_g.set_ylabel('fast mode, Hz')
+    a_g.set_title('coupling: swing of the fast mode\'s frequency over the\n'
+                  'slow mode\'s motion, % (colour: standard errors; boxed: '
+                  'coupled)', fontsize=10)
+    fig.colorbar(im, ax=a_g, fraction=0.046, pad=0.03)
+
+    done = [p for p in pairs if np.isfinite(p['t'])]
+    if done:
+        p = max(done, key=lambda p: p['t'])
+        mf, ms = modes[p['fast']], modes[p['slow']]
+        a_s.errorbar(p['x'], p['f'] - p['mean'], p['f_se'], fmt='o', ms=4,
+                     capsize=2, color='0.3', label='each bin of samples')
+        xx = np.linspace(p['x'].min(), p['x'].max(), 100)
+        a_s.plot(xx, p['gain'] * xx + p['curve'] * xx ** 2, 'r-', lw=1.4,
+                 label='line and parabola fitted')
+        a_s.set_xlabel(f"signal of the {ms['freq']:.4g} Hz mode at the "
+                       f"same moment")
+        a_s.set_ylabel(f"{mf['freq']:.4g} Hz mode: frequency about its "
+                       f"mean, Hz")
+        a_s.set_title(f"surest pair: {mf['freq']:.4g} Hz with "
+                      f"{ms['freq']:.4g} Hz, {p['t']:.1f} standard errors"
+                      + ('' if _coupled(p, mf) else ' (not coupled)'),
+                      fontsize=10)
+        a_s.legend(fontsize=8, loc='best')
+        a_s.grid(alpha=0.3)
+    else:
+        a_s.text(0.5, 0.5, 'no fast and slow pair of modes\nto examine',
+                 ha='center', va='center', transform=a_s.transAxes,
+                 color='0.4')
+        a_s.set_xticks([])
+        a_s.set_yticks([])
+
+    # --- how the level wanders: each mode's amplitude along the record
+    t = res['time']
+    step = max(len(t) // 3000, 1)
+    for m, c in shown:
+        a_t.semilogy(t[::step], m['envelope'][::step], lw=0.8, color=c,
+                     label=f"{m['freq']:.4g} Hz")
+    a_t.set_xlabel('time, s')
+    a_t.set_ylabel('amplitude of the mode')
+    a_t.set_title('each mode\'s amplitude along the record (the range the '
+                  'panels on the left are read over)', fontsize=10)
+    a_t.grid(alpha=0.3, which='both')
+    if shown:
+        a_t.legend(fontsize=7, loc='best', ncol=2)
+    fig.suptitle((title + ': ' if title else '')
+                 + 'frequency and damping against amplitude, and coupling '
+                 'between modes (record driven throughout'
+                 + ('' if res.get('measured') else '; no input used') + ')',
                  fontsize=11)
     fig.tight_layout()
     return fig

@@ -517,7 +517,8 @@ class LadderWorker(QObject):
                     from cva_coupling import (amplitude_and_coupling,
                                               describe_amplitude)
                     self.status = (98, 'Ladder — amplitude and coupling')
-                    amp = amplitude_and_coupling(time, datout, fs, lad, trk)
+                    amp = amplitude_and_coupling(time, datout, fs, lad, trk,
+                                                 u=inputd)
                     self.lines.extend(describe_amplitude(amp))
                 except Exception:
                     self.lines.append('[ladder] amplitude and coupling '
