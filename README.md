@@ -86,6 +86,13 @@ instead of at the end of the stage; partial results are discarded. Ctrl+C in
 the launching terminal also quits. If the window is ever wedged beyond that,
 `pkill -f cva_gui.py`.
 
+**Zooming** — on any page, the mouse wheel zooms the panel under the cursor,
+about the cursor; hold `x` or `y` to zoom that direction alone (on a page
+tall enough to scroll, the wheel scrolls the page and Ctrl+wheel zooms).
+Double-click a panel to open it alone in a window of its own, which can be
+sized and zoomed freely; it is a copy of the panel as it stands. The toolbar
+above each page has the zoom box, pan, back and home as before.
+
 **Script** — edit the settings block at the top of `run_cva_pipeline.py`
 (`RESPONSE_FILE` for a paired record, `DECIMATE`, `T_START` / `T_END`, and
 `PLOT_TIME_HISTORY` / `PLOT_PSD` for the same two pre-sweep figures), then:

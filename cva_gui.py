@@ -896,7 +896,10 @@ class FigureTab(QWidget):
     with many rows of panels) keeps its proportions and scrolls; any other
     figure fills the tab."""
 
-    def __init__(self, fig: Figure, parent=None):
+    WHEEL = 1.25                  # zoom per step of the wheel
+    _windows = []                 # panels opened on their own, kept alive
+
+    def __init__(self, fig: Figure, parent=None, popped=False):
         super().__init__(parent)
         self.fig = fig
         w, h = fig.get_size_inches()
@@ -904,7 +907,20 @@ class FigureTab(QWidget):
         self._size = (float(w), float(h))
         self.canvas = canvas = FigureCanvasQTAgg(fig)
         canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        toolbar = NavigationToolbar2QT(canvas, self)
+        self.toolbar = toolbar = NavigationToolbar2QT(canvas, self)
+        hint = QLabel('wheel: zoom at the cursor (hold x or y for one '
+                      'direction)' + ('' if popped else
+                                      '  ·  double-click a panel: open it '
+                                      'in its own window'))
+        hint.setStyleSheet('color: gray; font-size: 11px;')
+        toolbar.addWidget(hint)
+        # keys reach the figure once the mouse is over it
+        canvas.setFocusPolicy(Qt.StrongFocus)
+        canvas.mpl_connect('figure_enter_event',
+                           lambda e: canvas.setFocus())
+        canvas.mpl_connect('scroll_event', self._on_wheel)
+        if not popped:
+            canvas.mpl_connect('button_press_event', self._on_press)
         self.scroll = QScrollArea(self)
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
@@ -945,6 +961,119 @@ class FigureTab(QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit()
+
+    # ------------------------------------------------------------------
+    # zooming
+    # ------------------------------------------------------------------
+    def _on_wheel(self, event):
+        """Zoom the panel under the cursor, about the cursor. Holding x or
+        y zooms that direction alone. On a page that scrolls, the wheel
+        scrolls the page unless Ctrl (or Cmd) is held."""
+        keys = set((event.key or '').replace('cmd', 'ctrl').split('+'))
+        if self._aspect > 1.0 and not keys & {'ctrl', 'control', 'super'}:
+            bar = self.scroll.verticalScrollBar()
+            bar.setValue(bar.value() - int(event.step * 60))
+            return
+        ax = event.inaxes
+        if ax is None or event.xdata is None or not ax.get_navigate():
+            return
+        if self.toolbar._nav_stack() is None:
+            self.toolbar.push_current()          # so that Home goes back
+        scale = self.WHEEL ** (-event.step)      # wheel up: zoom in
+        do_x, do_y = 'y' not in keys, 'x' not in keys
+        if not (do_x or do_y):
+            do_x = do_y = True
+        for on, axis, at, get, put in (
+                (do_x, ax.xaxis, event.xdata, ax.get_xlim, ax.set_xlim),
+                (do_y, ax.yaxis, event.ydata, ax.get_ylim, ax.set_ylim)):
+            if not on:
+                continue
+            tr = axis.get_transform()            # a log axis zooms in log
+            lo, hi = tr.transform(np.array(get(), float))
+            c = float(tr.transform(np.array([at], float))[0])
+            if not np.all(np.isfinite([lo, hi, c])):
+                continue
+            new = tr.inverted().transform(
+                np.array([c + (lo - c) * scale, c + (hi - c) * scale]))
+            if np.all(np.isfinite(new)) and new[0] != new[1]:
+                put(new[0], new[1])
+        self.toolbar.push_current()
+        self.canvas.draw_idle()
+
+    def _on_press(self, event):
+        if event.dblclick and event.inaxes is not None:
+            self.pop_out(event.inaxes)
+
+    def pop_out(self, ax):
+        """Open one panel alone in a window of its own, to be sized and
+        zoomed freely. The page keeps its panel; the window holds a copy
+        as the panel stands now."""
+        import pickle
+        try:
+            k = self.fig.axes.index(ax)
+            fig = pickle.loads(pickle.dumps(self.fig))
+        except Exception as e:
+            QMessageBox.information(self, 'Panel',
+                                    f'This panel cannot be opened on its '
+                                    f'own ({type(e).__name__}).')
+            return None
+        target = fig.axes[k]
+        # a colour bar is an axes of its own: take the bar of whichever
+        # panel was clicked, bar or picture
+        bars = {}
+        for a in fig.axes:
+            for im in list(a.images) + list(a.collections):
+                cb = getattr(im, 'colorbar', None)
+                if cb is not None:
+                    bars[cb.ax] = a
+        if target in bars:
+            target = bars[target]
+        bar = next((b for b, a in bars.items() if a is target), None)
+        box = target.get_position().bounds
+        keep = [target] + ([bar] if bar is not None else [])
+        # an axes drawn over the panel (a second scale) goes with it
+        keep += [a for a in fig.axes if a not in keep and a not in bars
+                 and np.allclose(a.get_position().bounds, box, atol=1e-6)]
+        for a in list(fig.axes):
+            if a not in keep:
+                a.remove()
+        try:
+            fig.set_layout_engine('none')
+        except Exception:
+            pass
+        fig.set_size_inches(11, 7)
+        place = [0.09, 0.11, 0.78 if bar is not None else 0.87, 0.78]
+        for a in keep:
+            if a is bar:
+                a.set_position([0.90, 0.11, 0.025, 0.78])
+            else:
+                a.set_position(place)
+        # a panel that shared its scale with the one below had no labels
+        target.tick_params(labelbottom=True, labelleft=True)
+        if not target.get_xlabel():
+            for other in self.fig.axes:
+                if other is not ax and other.get_xlabel() and \
+                        ax in other.get_shared_x_axes().get_siblings(other):
+                    target.set_xlabel(other.get_xlabel())
+                    break
+        win = QWidget(None, Qt.Window)
+        win.setAttribute(Qt.WA_DeleteOnClose)
+        head = (fig._suptitle.get_text().split('\n')[0]
+                if fig._suptitle else '')
+        win.setWindowTitle((target.get_title().split('\n')[0] or 'Panel')
+                           + (f' — {head}' if head else ''))
+        lay = QVBoxLayout(win)
+        lay.setContentsMargins(0, 0, 0, 0)
+        tab = FigureTab(fig, win, popped=True)
+        lay.addWidget(tab)
+        win.resize(1100, 760)
+        FigureTab._windows.append(win)
+        win.destroyed.connect(
+            lambda *_: win in FigureTab._windows
+            and FigureTab._windows.remove(win))
+        win.show()
+        win.raise_()
+        return win
 
 
 # =============================================================================
