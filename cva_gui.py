@@ -510,9 +510,21 @@ class LadderWorker(QObject):
             con = consensus(lad, **self.agree)
             trk = tracks(con)
             self.lines.extend(describe(lad, trk))
+            # frequency against amplitude, and coupling between the modes
+            amp = None
+            if trk:
+                try:
+                    from cva_coupling import (amplitude_and_coupling,
+                                              describe_amplitude)
+                    self.status = (98, 'Ladder — amplitude and coupling')
+                    amp = amplitude_and_coupling(time, datout, fs, lad, trk)
+                    self.lines.extend(describe_amplitude(amp))
+                except Exception:
+                    self.lines.append('[ladder] amplitude and coupling '
+                                      'failed:\n' + traceback.format_exc())
             self.status = (100, 'Complete')
             self.done.emit(dict(lad=lad, con=con, trk=trk, title=self.title,
-                                names=self.names))
+                                names=self.names, amp=amp))
         except InterruptedError as e:
             self.lines.append(f'\n*** {e} ***')
             self.status = (0, 'Stopped')
@@ -1723,7 +1735,9 @@ class MainWindow(QMainWindow):
         self.btn_lad.setToolTip(
             'Fit the loaded record at the full sample rate and at each '
             'halving of it, and show the poles the runs agree on, along '
-            'time, on a page named Ladder.')
+            'time, on a page named Ladder. A second page shows each '
+            'mode\'s frequency against its amplitude and the coupling '
+            'between fast and slow modes.')
         self.btn_lad.setEnabled(False)
         self.btn_lad.clicked.connect(self.start_ladder)
         self._sp_res = None
@@ -2277,6 +2291,7 @@ class MainWindow(QMainWindow):
     # ladder of models (cva_ladder): the poles several runs agree on
     # ------------------------------------------------------------------
     LADDER_TAB = 'Ladder'
+    AMPLITUDE_TAB = 'Ladder: amplitude'
 
     def start_ladder(self):
         """Fit the ladder to the loaded record over the analysis window."""
@@ -2532,6 +2547,12 @@ class MainWindow(QMainWindow):
                                       dpi=p['dpi'])
                     self._figs.append(fig)
                     self.tabs.addTab(FigureTab(fig), self.LADDER_TAB)
+                    if L.get('amp') is not None:
+                        from cva_coupling import plot_amplitude
+                        fig = plot_amplitude(L['amp'], L['title'],
+                                             dpi=p['dpi'])
+                        self._figs.append(fig)
+                        self.tabs.addTab(FigureTab(fig), self.AMPLITUDE_TAB)
                 except Exception:
                     self.append_log('[plot] ladder page failed:\n'
                                     + traceback.format_exc())

@@ -102,3 +102,52 @@ def test_the_ladder_runs_in_a_child_process():
     with pytest.raises(InterruptedError):
         ladder_in_subprocess(None, _decay(6000), FS, on_line=lines.append,
                              stop=lambda: True, lags=(3,), n_times=10)
+
+
+def _coupled_decay(n=32000, fs=4000.0, k=20.0, soft=0.03):
+    """A slow mode that softens (its frequency lower while it is large) and
+    a fast mode whose frequency follows the slow mode's motion: k Hz per
+    unit."""
+    t = np.arange(n) / fs
+    a = np.exp(-0.4 * t)
+    f1 = 20.0 * (1 - soft * a)
+    q1 = a * np.sin(2 * np.pi * np.cumsum(f1) / fs)
+    f2 = 300.0 + k * q1
+    q2 = 2.0 * np.exp(-0.6 * t) * np.sin(2 * np.pi * np.cumsum(f2) / fs)
+    y = np.outer(q1, [1, 1]) + np.outer(q2, [1, -1])
+    return t, y + 1e-4 * np.random.default_rng(1).standard_normal(y.shape), fs
+
+
+def test_softening_and_coupling_are_found():
+    from cva_coupling import (amplitude_and_coupling, describe_amplitude,
+                              plot_amplitude)
+    import matplotlib
+    matplotlib.use('Agg')
+    t, y, fs = _coupled_decay()
+    lad = ladder(None, y, fs, time=t)
+    trk = tracks(consensus(lad))
+    res = amplitude_and_coupling(t, y, fs, lad, trk)
+    slow = min(res['modes'], key=lambda m: abs(m['freq'] - 20))
+    assert abs(slow['freq'] - 20) < 1 and slow['clear']
+    assert slow['rank'] < -0.9                  # softening
+    assert -3.0 < slow['change'] < -1.0         # 3% at full amplitude
+    pair = max((p for p in res['pairs'] if np.isfinite(p['r'])),
+               key=lambda p: p['r'])
+    assert abs(res['modes'][pair['fast']]['freq'] - 300) < 5
+    assert res['modes'][pair['slow']] is slow
+    assert pair['r'] > 0.95
+    # Hz per unit of the slow signal, which is the two channels projected
+    # on the unit shape: sqrt(2) times the motion
+    assert abs(pair['gain'] - 20.0 / np.sqrt(2)) < 1.5
+    assert min(abs(pair['phase']), abs(abs(pair['phase']) - 180)) < 10
+    text = '\n'.join(describe_amplitude(res))
+    assert 'softening' in text and 'coupled' in text
+    fig = plot_amplitude(res, 'test')
+    assert len(fig.axes) >= 5
+
+    # no coupling in a record of two plain modes
+    res0 = amplitude_and_coupling(np.arange(24000) / FS, _decay(), FS,
+                                  *(lambda L: (L, tracks(consensus(L))))(
+                                      ladder(None, _decay(), FS)))
+    assert all(not (p['r'] >= 0.5 and p['swing'] >= 5e-4 * 150)
+               for p in res0['pairs'] if np.isfinite(p['r']))

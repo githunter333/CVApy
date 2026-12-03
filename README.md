@@ -895,6 +895,43 @@ range of frequencies they cover. The fit runs in a separate process and can
 be stopped. The result is a page named Ladder, and the modes found are
 listed in the log pane.
 
+A second page, "Ladder: amplitude" (`cva_coupling.py`), shows two signs of
+a nonlinear structure for the modes the ladder agreed on:
+
+- **Frequency against amplitude.** Each mode's frequency against its own
+  amplitude, as a change in % from its value at low amplitude; a curve that
+  falls to the right is softening. The frequency is taken from the record
+  (the responses projected on the mode's shape, filtered to a band about the
+  mode, and the rate of change of phase averaged over several cycles); the
+  ladder's own values are drawn as crosses, with its damping below. The log
+  gives the change between the loudest and the quietest quarter of the
+  times and the rank correlation of frequency with amplitude.
+- **Coupling.** Whether a fast mode's frequency follows a slow mode's
+  motion within each slow cycle, as when rocking opens and closes a joint
+  that the fast mode works. The ladder's window is longer than a slow cycle
+  and averages this away, so the fast mode's frequency is taken moment by
+  moment from the record. A grid gives the correlation for every fast and
+  slow pair (the fast at least 2.5 times the slow); for the strongest pair
+  the page shows the fast frequency against the slow motion, with the slope
+  in Hz per unit, and a stretch of both along time. A pair is marked coupled
+  when the correlation is 0.5 or more and the swing at least 0.05% of the
+  fast frequency. The fit allows any phase between the two.
+
+```python
+from cva_coupling import amplitude_and_coupling, plot_amplitude, describe_amplitude
+res = amplitude_and_coupling(time, y, fs, lad, trk)
+plot_amplitude(res, 'ID1-LC1').savefig('amplitude.png')
+print('\n'.join(describe_amplitude(res)))
+```
+
+On the dumbbell records (eight accelerometers, responses only) the axial
+mode follows the rocking mode with a swing of 60 Hz on ID1-LC1, 50 Hz on
+ID4-LC1, 24 Hz on ID1-LC5 and 1.7 Hz on ID9-LC1, in step with the rocking
+acceleration, and no pair is marked on the solid specimen. A heavily damped
+or weak mode is not read. The amplitude is that of the mode's signal, the
+responses projected on its shape at unit length, so it is not one
+accelerometer's reading.
+
 Limits: the record must hold four windows at a rung for that rung to be
 used, so the slowest mode found is set by the record length; a mode in the
 band of a single rung is agreed only between lag counts; and a harmonic of a
