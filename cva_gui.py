@@ -894,6 +894,27 @@ class NetworkDialog(QDialog):
 # Figure tab
 # =============================================================================
 
+def add_grids(fig):
+    """Light gridlines on every panel that has none. Left alone: images and
+    colour maps, colour bars, panels with no ticks, and a second scale laid
+    over a panel (its lines would not match the first scale's)."""
+    seen = []
+    for ax in fig.axes:
+        box = tuple(np.round(ax.get_position().bounds, 4))
+        twin, _ = box in seen, seen.append(box)
+        if (twin or ax.images or ax.get_label() == '<colorbar>'
+                or getattr(ax, 'name', '') != 'rectilinear'
+                or any(type(c).__name__ in ('QuadMesh', 'PolyQuadMesh')
+                       for c in ax.collections)
+                or not len(ax.get_xticks()) or not len(ax.get_yticks())):
+            continue
+        if not any(g.get_visible() for g in ax.get_xgridlines()):
+            ax.grid(True, axis='x', which='major', alpha=0.3)
+        if not any(g.get_visible() for g in ax.get_ygridlines()):
+            ax.grid(True, axis='y', which='major', alpha=0.3)
+        ax.set_axisbelow(True)
+
+
 class FigureTab(QWidget):
     """One figure with its toolbar. A figure taller than it is wide (a page
     with many rows of panels) keeps its proportions and scrolls; any other
@@ -905,6 +926,7 @@ class FigureTab(QWidget):
     def __init__(self, fig: Figure, parent=None, popped=False):
         super().__init__(parent)
         self.fig = fig
+        add_grids(fig)
         w, h = fig.get_size_inches()
         self._aspect = float(h) / float(w)
         self._size = (float(w), float(h))

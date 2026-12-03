@@ -89,6 +89,10 @@ instead of at the end of the stage; partial results are discarded. Ctrl+C in
 the launching terminal also quits. If the window is ever wedged beyond that,
 `pkill -f cva_gui.py`.
 
+Every panel on every page has light gridlines (added by `add_grids` in
+`cva_gui.py` where the plotting code drew none); the title of the amplitude
+page names the coupled pairs of modes, or says none was found.
+
 **Zooming** — on any page, the mouse wheel zooms the panel under the cursor,
 about the cursor; hold `x` or `y` to zoom that direction alone (on a page
 tall enough to scroll, the wheel scrolls the page and Ctrl+wheel zooms).

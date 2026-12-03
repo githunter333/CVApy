@@ -143,7 +143,8 @@ The log lists each mode: its frequency (with its value at the start and end of t
 - **Top left:** each mode's frequency against its own amplitude, as a change in percent. A curve falling to the right is softening; rising is hardening.
 - **Bottom left:** damping against amplitude.
 - **Top middle:** a grid of fast and slow pairs of modes. A boxed cell marks a fast mode whose frequency follows a slow mode's motion (modal coupling).
-- **Top right:** the surest pair in detail.
+- **Top right:** the surest pair in detail: the fast mode's frequency against the slow mode's signal at the same moment. A sloped line or a clear parabola through the points is coupling.
+- **Second line of the title:** names the coupled pairs, or says that none was found.
 - The log says in words which modes soften or harden and which pairs are coupled. "Not read" means the mode was too weak or too heavily damped to judge.
 
 The page chooses its method from the record: a free decay is read from the phase of each mode's signal, a driven record from models fitted at each level of amplitude.

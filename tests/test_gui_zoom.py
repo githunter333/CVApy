@@ -53,3 +53,17 @@ def test_wheel_zoom_and_panel_window():
     assert len(win.findChild(G.FigureTab).fig.axes) == 2
     win.close()
     tab.close()
+
+
+def test_every_plain_panel_gets_gridlines():
+    import numpy as np
+    from matplotlib.figure import Figure
+    from cva_gui import add_grids
+    fig = Figure()
+    a, b = fig.subplots(1, 2)
+    a.plot([0, 1], [0, 1])
+    im = b.imshow(np.zeros((3, 3)))
+    fig.colorbar(im, ax=b)
+    add_grids(fig)
+    assert all(g.get_visible() for g in a.get_xgridlines() + a.get_ygridlines())
+    assert not any(g.get_visible() for g in b.get_xgridlines())

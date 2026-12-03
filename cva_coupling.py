@@ -441,6 +441,18 @@ def _coupled(p, fast, strong=STRONG):
     return p['r'] >= strong and p['swing'] >= SWING * fast['freq']
 
 
+def _verdict(res):
+    """One line for the page title: which pairs of modes are coupled."""
+    modes = res['modes']
+    c = [p for p in res['pairs'] if _coupled(p, modes[p['fast']])]
+    if not c:
+        return 'no pair of modes found coupled'
+    return 'coupled: ' + ', '.join(
+        f"{modes[p['fast']]['freq']:.4g} Hz with "
+        f"{modes[p['slow']]['freq']:.4g} Hz" for p in c[:3]) \
+        + (f' and {len(c) - 3} more' if len(c) > 3 else '')
+
+
 def _describe_random(res):
     out = ['Frequency and damping against amplitude (a model fitted to the '
            'samples at each level; change for each doubling of amplitude):']
@@ -642,8 +654,8 @@ def plot_amplitude(res, title='', fig=None, dpi=None, strong=STRONG):
             a.set_xticks([])
             a.set_yticks([])
     fig.suptitle((title + ': ' if title else '')
-                 + 'frequency against amplitude, and coupling between modes',
-                 fontsize=11)
+                 + 'frequency against amplitude, and coupling between modes'
+                 + '\n' + _verdict(res), fontsize=11)
     fig.tight_layout()
     return fig
 
@@ -756,7 +768,7 @@ def _plot_random(res, title='', fig=None, dpi=None):
     fig.suptitle((title + ': ' if title else '')
                  + 'frequency and damping against amplitude, and coupling '
                  'between modes (record driven throughout'
-                 + ('' if res.get('measured') else '; no input used') + ')',
-                 fontsize=11)
+                 + ('' if res.get('measured') else '; no input used') + ')'
+                 + '\n' + _verdict(res), fontsize=11)
     fig.tight_layout()
     return fig
