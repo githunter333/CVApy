@@ -48,6 +48,9 @@ Nothing here needs more than Python and the packages above.
 To analyse your own data see *Running the nonlinearity analyses on your own
 data* below.
 
+A user's guide for the GUI, with installation steps for Windows and for a
+Mac, is in `docs/CVApy_Users_Guide.docx` (source beside it).
+
 ## Running
 
 **GUI** — parameter panel, tabbed figures, live log, with the CVA pipeline

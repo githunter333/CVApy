@@ -89,6 +89,8 @@ SUGGEST_MAX_WINDOWS = 5000
 plt.rcParams['figure.max_open_warning'] = 0
 
 DEFAULT_RESULTS_ROOT = Path('/Users/nhunterjr/Documents/DEVONthink/CVA_Results')
+if not DEFAULT_RESULTS_ROOT.parent.is_dir():      # some other computer
+    DEFAULT_RESULTS_ROOT = Path.home() / 'CVA_Results'
 
 
 # =============================================================================
@@ -2308,7 +2310,7 @@ class MainWindow(QMainWindow):
         if importlib.util.find_spec('torch') is None:
             QMessageBox.warning(
                 self, 'PyTorch not installed',
-                'The network fit needs PyTorch:\n\n    pip install torch')
+                'The network fit needs PyTorch:\n\n    conda install -n cvapy -c conda-forge pytorch')
             return
         try:
             p = self.params.values()
@@ -2465,7 +2467,7 @@ class MainWindow(QMainWindow):
             if importlib.util.find_spec('torch') is None:
                 QMessageBox.warning(
                     self, 'PyTorch not installed',
-                    'The network needs PyTorch:\n\n    pip install torch')
+                    'The network needs PyTorch:\n\n    conda install -n cvapy -c conda-forge pytorch')
                 return
         if free:
             if acting.size > 0.01 * m.sum() and measured:
@@ -2866,7 +2868,9 @@ class MainWindow(QMainWindow):
             tab = self.tabs.widget(i)
             if not isinstance(tab, FigureTab):
                 continue
-            safe = self.tabs.tabText(i).replace(' ', '_').replace('.', '')
+            # no characters a Windows file name cannot hold (':' and others)
+            safe = ''.join(c for c in self.tabs.tabText(i).replace(' ', '_')
+                           if c.isalnum() or c in '_-')
             path = out / f'{i:02d}_{safe}.png'
             tab.fig.savefig(path, dpi=dpi, bbox_inches='tight')
             self.append_log(f'  Saved: {path.name}')
