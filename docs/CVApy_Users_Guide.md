@@ -95,9 +95,11 @@ The repository includes a short record, `bltimedatashort.txt` (3001 samples at 3
 | Text file with no time column | Type the sample rate in **fs** and press Enter |
 | A pair, `<name>in.dat` and `<name>out.dat` | Choose either; the other is found and shown in **Paired with** |
 | MATLAB `.mat` (not saved as version 7.3) | The largest matrix in the file is used, one column per channel; type the sample rate |
+| UFF or UNV (`.uff`, `.unv`, or no extension) | Nothing; the time histories (dataset 58) are read with their rate, channel names and units, and force channels are set to Excitation. Spectra and frequency responses in the file are skipped |
 
 - Each column has a **Role**: Time, Excitation, Response or Ignore. Check these before going on; set each measured input to Excitation.
 - If all channels are in one file but a partner file was found by name, clear **Paired with**.
+- When the force and a response are in two files (as some UFF exports are written), open the force file and choose the response file under **Paired with** with the **…** button.
 - **decimate** lowers the sample rate before anything else is done.
 - A `.mat` file holding inputs and responses in separate matrices must first be written as one matrix. See *Running the nonlinearity analyses on your own data* in `README.md`.
 

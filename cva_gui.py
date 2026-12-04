@@ -1585,7 +1585,7 @@ class ParamPanel(QScrollArea):
         start = self.w['data_file'].text() or str(Path.home())
         fn, _ = QFileDialog.getOpenFileName(
             self, 'Select data record', start,
-            'Records (*.txt *.dat *.csv *.mat);;All files (*)')
+            'Records (*.txt *.dat *.csv *.mat *.uff *.unv);;All files (*)')
         if fn:
             self.w['data_file'].setText(fn)
             self.w['pair_file'].setText('')
@@ -1617,7 +1617,7 @@ class ParamPanel(QScrollArea):
         start = self.w['data_file'].text() or str(Path.home())
         fn, _ = QFileDialog.getOpenFileName(
             self, 'Select the matching response file', start,
-            'Data (*.txt *.dat *.csv);;All files (*)')
+            'Data (*.txt *.dat *.csv *.mat *.uff *.unv);;All files (*)')
         if fn:
             self.w['pair_file'].setText(fn)
             self._sniff(self.w['data_file'].text(), keep_pair=True)
@@ -1667,6 +1667,9 @@ class ParamPanel(QScrollArea):
         # overridden by whatever was left in the box.
         if self._info.time_col is not None:
             self.w['fs'].setText('0')
+        elif self._info.fs:
+            # the rate is in the file's header (UFF)
+            self.w['fs'].setText(f'{self._info.fs:.6g}')
         elif not self._num_or_none('fs'):
             self.w['fs'].setText('')
 
@@ -1674,7 +1677,7 @@ class ParamPanel(QScrollArea):
         txt = in_info.describe()
         if out_info is not None:
             txt += f'\nresponses: {out_info.path.name} — {out_info.describe()}'
-        if in_info.time_col is None:
+        if in_info.time_col is None and not in_info.fs:
             txt += '\nNo time column — enter a sample rate below.'
         self.lbl_record.setText(txt)
         self.window_full()

@@ -159,6 +159,18 @@ excitation at all.
 
 Sample record: `bltimedatashort.txt` (3001 samples, 17 outputs, 1 input, 3200 Hz).
 
+**UFF / UNV files** (`cva_uff.py`). The time histories in dataset 58, text
+or binary (58b), are read as one record: the rate from the abscissa step,
+channel names from node and direction (`37X+`), units from the ordinate,
+and channels the file marks as a force (data type 13, or units such as lbf
+or N) set to Excitation. Spectra and frequency responses in the same file
+are skipped; when time histories differ in length or rate the largest
+matching group is used, and the record panel says how many were left out.
+A file with no extension is recognised by its first two lines (`K160T` in
+the bridge column data). A force in one file and a response in another
+(`ModalData(+1Y_TIME).uff`, `+2Y_TIME.uff`) are opened as a pair: the force
+file as the record, the response file under "Paired with".
+
 ## Pipeline
 
 | Stage | Class | Output |

@@ -76,6 +76,9 @@ class RecordInfo:
     transposed: bool  = False             # one row, many columns
     pair:       Optional[Path] = None     # in/out sibling, when found
     kind:       str   = 'combined'        # 'combined' | 'input' | 'response'
+    fmt:        str   = 'text'            # 'text' | 'mat' | 'uff'
+    inputs:     Optional[List[int]] = None  # columns the file marks as force
+    note:       str   = ''                # what the reader left out
 
     @property
     def n_data_col(self) -> int:
@@ -103,8 +106,12 @@ class RecordInfo:
                 f'{self.n_samp} samples']
         if self.time_col is not None:
             bits.append(f'time col {self.time_col}, fs={self.fs:.1f} Hz')
+        elif self.fs:
+            bits.append(f'fs={self.fs:.1f} Hz from the file')
         else:
             bits.append('no time column — fs required')
+        if self.note:
+            bits.append(self.note)
         if self.transposed:
             bits.append('single row (transposed)')
         if self.skiprows:
@@ -163,6 +170,9 @@ def sniff_record(path, probe_rows: int = 40) -> RecordInfo:
         raise FileNotFoundError(f'Not found: {p}')
     if p.suffix.lower() == '.mat':
         return _sniff_mat(p)
+    from cva_uff import looks_like_uff
+    if looks_like_uff(p):
+        return _sniff_uff(p)
 
     with open(p, 'r', errors='replace') as fh:
         probe = []
@@ -340,8 +350,22 @@ def _sniff_mat(p: Path) -> RecordInfo:
     return info
 
 
+def _sniff_uff(p: Path) -> RecordInfo:
+    """Describe a UFF record: its time histories (dataset 58), with the
+    rate, channel names, units and force channels the file gives."""
+    from cva_uff import uff_record
+    rec = uff_record(p)
+    return RecordInfo(path=p, names=rec['names'], units=rec['units'],
+                      n_col=rec['data'].shape[1], n_samp=rec['data'].shape[0],
+                      fs=rec['fs'], t0=rec['t0'], fmt='uff',
+                      inputs=rec['inputs'], note=rec['note'])
+
+
 def read_array(info: RecordInfo) -> np.ndarray:
     """Read a record to (n_samp, n_col), honouring header depth and layout."""
+    if info.fmt == 'uff':
+        from cva_uff import uff_record
+        return uff_record(info.path)['data']
     if Path(info.path).suffix.lower() == '.mat':
         return _mat_array(info.path)[1]
     a = np.loadtxt(str(info.path), skiprows=info.skiprows,
@@ -590,12 +614,22 @@ def default_spec(info: RecordInfo, fs: Optional[float] = None,
         out_info = info
     elif info.kind == 'input' and info.pair is not None:
         out_info = pair_info if pair_info is not None else sniff_record(info.pair)
+    elif pair_info is not None:
+        # a response file chosen by hand: this file is the excitation
+        out_info = pair_info
 
     if out_info is None:                       # one combined file
         data = [c for c in range(info.n_col) if c != info.time_col]
         # a single data column can only be a response: a record of
         # responses only, loaded with an assumed impulse
         one = len(data) == 1
+        # a file that says which channels are forces (UFF) is believed
+        marked = [c for c in (info.inputs or []) if c in data]
+        if marked and not one and len(marked) < len(data):
+            return RecordSpec(input_path=info.path, time_col=info.time_col,
+                              in_cols=marked,
+                              out_cols=[c for c in data if c not in marked],
+                              fs=fs if fs else info.fs)
         return RecordSpec(input_path=info.path,
                           time_col=info.time_col,
                           in_cols=[] if one else data[:1],
@@ -605,7 +639,8 @@ def default_spec(info: RecordInfo, fs: Optional[float] = None,
     return RecordSpec(input_path=in_info.path,
                       response_path=out_info.path,
                       time_col=None,
-                      in_cols=[0],
+                      in_cols=[c for c in (in_info.inputs or [])
+                               if c < in_info.n_col] or [0],
                       out_cols=list(range(out_info.n_col)),
                       fs=fs if fs else (in_info.fs or out_info.fs))
 
@@ -714,6 +749,8 @@ def load_signals(spec: RecordSpec, verbose: bool = True, cache: dict = None):
             fs_raw = spec.fs
         else:
             fs_raw = in_info.fs
+    if not fs_raw and spec.time_col is None and in_info.fs:
+        fs_raw = in_info.fs                  # given in the file's header
     if not fs_raw:
         raise ValueError(
             f'{spec.input_path.name} has no time column, so a sample rate '
