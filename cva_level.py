@@ -106,8 +106,11 @@ def track_in_band(time, inputd, datout, fs: float, band_top: float,
         U = decimate(U, q, axis=0, zero_phase=True)
         Y = decimate(Y, q, axis=0, zero_phase=True)
         t = t[::q]
-    edge = int(round(0.5 * fs / q))          # filter start-up at each end
-    U, Y, t = U[edge:-edge], Y[edge:-edge], t[edge:-edge]
+        # filter start-up at each end: 0.5 s, but never more than a tenth
+        # of the record (a record of a second or less would be left empty)
+        edge = min(int(round(0.5 * fs / q)), len(t) // 10)
+        if edge:
+            U, Y, t = U[edge:-edge], Y[edge:-edge], t[edge:-edge]
     if cfg is None:
         cfg = BlockConfig(lags=lags, block_sec=block_sec, freq_max=band_top)
     return BlockTracker(cfg).fit(t, U, Y, fs / q)

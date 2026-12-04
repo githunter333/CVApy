@@ -44,6 +44,13 @@ STEP_TITLES = {'spectra': 'Nonlinearity', 'residual': 'Residual',
                'coupling': 'Coupling', 'regimes': 'Regimes'}
 
 
+MIN_BLOCKS = 4          # mode tracks need this many blocks along the record
+
+
+class _Skip(Exception):
+    """A step that cannot run on this record; logged as one line."""
+
+
 def analyze_all(inputd, datout, fs: float, label: str = '',
                 names: Optional[Sequence[str]] = None, channel: int = 0,
                 nperseg: int = 0, hos_nperseg: int = 1024,
@@ -106,12 +113,24 @@ def analyze_all(inputd, datout, fs: float, label: str = '',
         res['residual'].table()
 
     def track():
+        span = len(Y) / fs
+        if span < MIN_BLOCKS * block_sec:
+            raise _Skip(f'the analysis window is {span:.2f} s, too short to '
+                        f'follow the modes in {block_sec:g} s blocks (needs '
+                        f'{MIN_BLOCKS * block_sec:g} s or more); level and '
+                        f'regimes are skipped too')
         top = min(res['spectra'].band[1], 0.45 * fs)
         res['track'] = track_in_band(t, U, Y, fs, top, lags=track_lags,
                                      block_sec=block_sec)
         res['track'].summary()
 
+    def needs_track():
+        if 'track' not in res:
+            raise _Skip('needs the mode tracks, which did not run (see '
+                        'above)')
+
     def level():
+        needs_track()
         res['level'] = level_dependence(res['track'], label=label)
         res['level'].table()
 
@@ -126,6 +145,9 @@ def analyze_all(inputd, datout, fs: float, label: str = '',
         res['bands'].table()
 
     def coupling():
+        if len(Y) < hos_nperseg:
+            raise _Skip(f'the analysis window has {len(Y)} samples, fewer '
+                        f'than one coupling segment ({hos_nperseg})')
         res['hos'] = analyze_hos(Y, fs, label=label, names=names,
                                  band_top=res['spectra'].band[1],
                                  nperseg=hos_nperseg)
@@ -133,6 +155,7 @@ def analyze_all(inputd, datout, fs: float, label: str = '',
         res['hos'].pair_table(channel)
 
     def regimes():
+        needs_track()
         res['regimes'] = analyze_regimes(res['track'], res.get('residual'),
                                          label=label)
         res['regimes'].summary()
@@ -158,6 +181,8 @@ def analyze_all(inputd, datout, fs: float, label: str = '',
         try:
             with contextlib.redirect_stdout(log):
                 fn()
+        except _Skip as why:
+            log.write(f'\n*** {name} skipped: {why} ***\n')
         except Exception:
             log.write(f"\n*** {name} failed ***\n{traceback.format_exc()}\n")
     if progress is not None:
