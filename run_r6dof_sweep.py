@@ -527,7 +527,7 @@ def main(only=None):
         plot_conditions(label, res[label],
                         OUT / f"sweep_conditions_{slug(label)}.png")
     plot_orders(orders, OUT / 'sweep_orders.png')
-    (OUT / 'tables.txt').write_text(text.getvalue())
+    (OUT / 'tables.txt').write_text(text.getvalue(), encoding='utf-8')
     print(text.getvalue())
     return res, orders
 

@@ -17,8 +17,16 @@ conda activate cvapy
 To recreate it from scratch:
 
 ```bash
-conda create -y -n cvapy -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6 pytorch
+conda create -y -n cvapy --override-channels -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6 pytorch pytest spyder-kernels=3.1
 ```
+
+`--override-channels` keeps conda to conda-forge; without it, Anaconda and
+Miniconda also consult Anaconda's own channel and stop to ask for its Terms of
+Service. `spyder-kernels` is needed only to run CVApy from Spyder, and its
+version must match Spyder's (3.1 for Spyder 6.1). On Windows, or anywhere
+without an NVIDIA card in use, write `"pytorch=*=cpu*"` in place of `pytorch`:
+it is the same PyTorch without the multi-gigabyte CUDA libraries, which CVApy
+does not use.
 
 Verified with Python 3.13.18, numpy 2.5.4, scipy 1.18.1, scikit-learn 1.9.1,
 h5py 3.16.0, matplotlib 3.11.2, joblib 1.6.0, PySide6 6.11.3, PyTorch 2.15.0.
@@ -31,19 +39,26 @@ into this environment: the pip build brings its own OpenMP library and
 
 ### Setting up on another computer
 
-Nothing here needs more than Python and the packages above.
+**Windows:** follow [`docs/INSTALL_WINDOWS.md`](docs/INSTALL_WINDOWS.md), a
+step-by-step guide from a bare computer to the GUI, scripts and Spyder,
+with a troubleshooting table.
 
-1. Install Miniconda or Anaconda, and Git.
+Elsewhere, nothing here needs more than Python and the packages above.
+
+1. Install Miniforge (<https://conda-forge.org/download/>), or Miniconda or
+   Anaconda, and Git.
 2. Get the code (or copy the folder across; `results/` is not needed):
 
    ```bash
-   git clone git@github.com:githunter333/CVApy.git
+   git clone https://github.com/githunter333/CVApy.git
    cd CVApy
    ```
 3. Create the environment with the `conda create` line above, then
    `conda activate cvapy`.
-4. Check it: `conda install -y pytest`, then `python -m pytest tests -q`
-   should end with every test passed.
+4. Check it: `python check_install.py` checks each package, PyTorch and Qt,
+   and writes a report on the sample record to `results/check_install/`; its
+   last line says whether everything passed. `python -m pytest tests -q`
+   runs the full suite and should end with every test passed.
 
 To analyse your own data see *Running the nonlinearity analyses on your own
 data* below.
@@ -59,6 +74,12 @@ and the nonlinearity analyses each on a worker thread:
 ```bash
 conda activate cvapy && python cva_gui.py
 ```
+
+From Spyder, with its interpreter set to the `cvapy` environment, open
+`cva_gui.py` and press F5. With Spyder's *Inline* graphics backend the
+console waits until the window is closed; with *Automatic* or *Qt* it stays
+free. The GUI can be run again in the same console (see
+`docs/INSTALL_WINDOWS.md`, section 7).
 
 Picking a record (Browse …, or File ▸ Open Data Record) inspects it at once —
 header rows, delimiter, channel names and units, whether there is a time column,
@@ -604,6 +625,11 @@ full_report(inputs, responses, fs, 'results/mytest', label='my test',
 ```bash
 MPLBACKEND=Agg python run_mytest.py
 ```
+
+(On Windows, in Command Prompt: `set MPLBACKEND=Agg` and then
+`python run_mytest.py`; in PowerShell `$env:MPLBACKEND = "Agg"`. In
+`'/path/to/mytest.mat'` write a Windows path with forward slashes,
+`'C:/Data/mytest.mat'`, or as `r'C:\Data\mytest.mat'`.)
 
 The pages (PNG) and `tables.txt` appear in `results/mytest/`.
 

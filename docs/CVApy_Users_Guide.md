@@ -8,7 +8,7 @@ date: "3 December 2026"
 
 CVApy looks for nonlinear behaviour in vibration records. It fits local linear models along a record, follows the modes of those models, and shows how frequency, damping and mode shape change with time and with amplitude. It runs from a window (the GUI) or from Python scripts. This guide covers the GUI; `README.md` in the repository describes the methods and the scripts.
 
-The steps below were written on a Mac (Apple silicon, Python 3.13). **They have not been tried on a Windows computer.** The code uses nothing particular to the Mac, but expect to report a problem or two on first use under Windows.
+**On Windows, follow `docs/INSTALL_WINDOWS.md`** instead of the installation steps below. It goes step by step from a bare computer, covers running CVApy from Spyder, and has a longer troubleshooting table. The steps below are the short version.
 
 # Installing
 
@@ -16,9 +16,9 @@ The steps are the same on Windows and on a Mac except where noted. Allow about 4
 
 ## 1. Install Miniconda
 
-Download the installer for your computer from <https://www.anaconda.com/download/success> (Miniconda is enough) and accept the defaults.
+Download Miniforge for your computer from <https://conda-forge.org/download/> and accept the defaults. (Miniconda or Anaconda also work; the command in step 3 keeps them to the free conda-forge channel.)
 
-- **Windows:** afterwards, open **Anaconda Prompt** from the Start menu. All commands below are typed there.
+- **Windows:** afterwards, open **Miniforge Prompt** (or Anaconda Prompt) from the Start menu. All commands below are typed there.
 - **Mac:** open **Terminal**. Pick the Apple silicon installer for an M-series Mac, the Intel one otherwise.
 
 ## 2. Get the code
@@ -37,19 +37,19 @@ If GitHub asks you to sign in, you need to be given access to the repository fir
 One line; it takes several minutes:
 
 ```
-conda create -y -n cvapy -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6 pytorch pytest
+conda create -y -n cvapy --override-channels -c conda-forge python=3.13 numpy scipy scikit-learn h5py matplotlib joblib pyside6 pytorch pytest spyder-kernels=3.1
 ```
 
-PyTorch is used only by the network fits and may be left off the line. Do not add it later with `pip install torch`; use `conda install -n cvapy -c conda-forge pytorch`.
+On Windows write `"pytorch=*=cpu*"` (with the quotes) in place of `pytorch`, which avoids several gigabytes of graphics-card libraries CVApy does not use. `spyder-kernels` is needed only to run CVApy from Spyder. PyTorch is used only by the network fits and may be left off the line. Do not add it later with `pip install torch`; use `conda install -n cvapy -c conda-forge pytorch`.
 
 ## 4. Check the installation
 
 ```
 conda activate cvapy
-python -m pytest tests -q
+python check_install.py
 ```
 
-After a minute or two the last line should read `85 passed` (the count grows as tests are added).
+The last line should read `All checks passed`. For the full test suite, `python -m pytest tests -q`: after a minute or two the last line should read `94 passed` or more (the count grows as tests are added).
 
 ## 5. Start the GUI
 
@@ -61,8 +61,8 @@ python cva_gui.py
 Type these in the CVApy folder each time. On Windows, a file `cvapy.bat` on the desktop saves the typing (change the two paths to suit your computer):
 
 ```
-call %USERPROFILE%\miniconda3\Scripts\activate.bat cvapy
-cd /d %USERPROFILE%\CVApy
+call "%USERPROFILE%\miniforge3\Scripts\activate.bat" cvapy
+cd /d "%USERPROFILE%\CVApy"
 python cva_gui.py
 ```
 
@@ -163,15 +163,17 @@ The page chooses its method from the record: a free decay is read from the phase
 
 | What you see | What to do |
 |---|---|
-| `conda` is not recognised (Windows) | Use Anaconda Prompt, not the ordinary Command Prompt |
+| `conda` is not recognised (Windows) | Use Miniforge Prompt (or Anaconda Prompt), not the ordinary Command Prompt |
+| `CondaToSNonInteractiveError` | Add `--override-channels -c conda-forge` as in step 3 |
+| Spyder: CVApy modules or PySide6 not found | Spyder's interpreter is not the `cvapy` environment: Tools ▸ Preferences ▸ Python interpreter ▸ Selected interpreter, then restart the console |
 | `No module named PySide6` or similar | The environment is not active: `conda activate cvapy` |
 | `import torch` stops Python | PyTorch was installed with pip. Remove the environment (`conda env remove -n cvapy`) and create it again with the line in step 3 |
 | The record loads but no plots appear | The file has no time column: type the sample rate in **fs** and press Enter |
 | Every frequency is wrong by the same factor | The sample rate is wrong |
 | Fit Network … reports that PyTorch is missing | `conda install -n cvapy -c conda-forge pytorch` |
-| The window stops responding | Press **Stop** and wait. If that fails, on a Mac type `pkill -f cva_gui.py` in Terminal; on Windows close the Anaconda Prompt window or end `python.exe` in Task Manager |
+| The window stops responding | Press **Stop** and wait. If that fails, on a Mac type `pkill -f cva_gui.py` in Terminal; on Windows close the Miniforge Prompt window or end `python.exe` in Task Manager |
 | A `.mat` file is refused as version 7.3 | In MATLAB, save it again with `save(..., '-v7')` |
 
 The scripts named `run_blockhead.py`, `run_bridge.py` and `run_r6dof_*.py` point at data folders on the author's computer. To use them elsewhere, change the path near the top of each.
 
-When reporting a problem, copy the text of the log pane and of the Anaconda Prompt or Terminal window.
+When reporting a problem, copy the text of the log pane and of the Miniforge Prompt (Anaconda Prompt) or Terminal window.

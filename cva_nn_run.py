@@ -37,6 +37,7 @@ Command line (what the subprocess runs):
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -368,6 +369,11 @@ def fit_in_subprocess(u, y, fs, on_line=print, stop=None, **settings):
             [sys.executable, '-u', str(Path(__file__).resolve()),
              str(job), str(out)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            # UTF-8 both ends: on Windows a pipe otherwise takes the
+            # console code page, and a Greek letter in a printed line
+            # stops the child with UnicodeEncodeError.
+            encoding='utf-8', errors='replace',
+            env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
             cwd=str(Path(__file__).resolve().parent))
         tail = []
         for line in proc.stdout:

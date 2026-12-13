@@ -249,7 +249,7 @@ def full_report(inputd, datout, fs: float, out_dir, label: str = '',
     except Exception:
         text += f"\n*** plotting failed ***\n{traceback.format_exc()}\n"
     plt.close('all')
-    (out_dir / 'tables.txt').write_text(text)
+    (out_dir / 'tables.txt').write_text(text, encoding='utf-8')
     if verbose:
         print(text)
     return res
