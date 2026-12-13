@@ -84,7 +84,7 @@ def main():
         plot_chaos(ch, save_path=OUT / f'chaos_{name}.png')
         print(f"{name}: {ch.verdict}")
 
-    (OUT / 'chaos_tables.txt').write_text(log.getvalue())
+    (OUT / 'chaos_tables.txt').write_text(log.getvalue(), encoding='utf-8')
     print(f"written to {OUT}/")
 
 
