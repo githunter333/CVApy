@@ -88,7 +88,7 @@ def main_spectra(which='target', n_avg=72):
     text = io.StringIO()
     with contextlib.redirect_stdout(text):
         res.table()
-    (out / 'tables.txt').write_text(text.getvalue())
+    (out / 'tables.txt').write_text(text.getvalue(), encoding='utf-8')
     print(text.getvalue())
     plot_record(res, save_path=out / '1_spectra.png')
     return res

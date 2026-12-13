@@ -2992,20 +2992,45 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
-def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName('CVApy')
+def _kernel_runs_qt() -> bool:
+    """True inside an IPython console (Spyder, Jupyter) whose own event loop
+    already drives Qt (Spyder's Qt graphics backend, %matplotlib qt)."""
+    import builtins
+    get_ipython = getattr(builtins, 'get_ipython', None)
+    kernel = getattr(get_ipython(), 'kernel', None) if get_ipython else None
+    return getattr(kernel, 'eventloop', None) is not None
 
-    # Qt's event loop would otherwise swallow Ctrl+C in the launching
-    # terminal; the idle timer gives Python a chance to run the handler.
-    signal.signal(signal.SIGINT, lambda *_: app.quit())
-    sigint_timer = QTimer()
-    sigint_timer.start(200)
-    sigint_timer.timeout.connect(lambda: None)
+
+_windows = []          # keeps a window alive when main() returns without exec
+
+
+def main():
+    # A console such as Spyder's keeps one QApplication for the whole session
+    # (and its Qt graphics backend makes one before we start): use it, as
+    # Qt allows only one, so that the GUI can be run again from the console.
+    app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName('CVApy')
+    in_console = hasattr(__import__('builtins'), 'get_ipython')
+
+    if not in_console:
+        # Qt's event loop would otherwise swallow Ctrl+C in the launching
+        # terminal; the idle timer gives Python a chance to run the handler.
+        # (Not in a console: there Ctrl+C belongs to the console.)
+        signal.signal(signal.SIGINT, lambda *_: app.quit())
+        sigint_timer = QTimer()
+        sigint_timer.start(200)
+        sigint_timer.timeout.connect(lambda: None)
 
     win = MainWindow()
     win.show()
-    sys.exit(app.exec())
+    if in_console and _kernel_runs_qt():
+        # The console's event loop runs the window; the prompt stays free.
+        _windows.append(win)
+        return win
+    code = app.exec()             # until the window is closed
+    if not in_console:
+        sys.exit(code)
+    return None
 
 
 if __name__ == '__main__':
