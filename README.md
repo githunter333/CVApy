@@ -659,6 +659,97 @@ rate, and choosing the window. **Run Pipeline** remains the CVA sweep with
 clustering and mode shapes; the two can be run in either order on the same
 record.
 
+## Is it chaotic? Under a measured random excitation
+
+`cva_chaos.py` asks whether a randomly excited system is chaotic. The usual
+tests for chaos (correlation dimension, the 0-1 test, a Lyapunov exponent
+from the response alone) are built for free or periodically forced systems.
+They read every randomly driven record as noise, chaotic or not. What still
+has an answer is this: **driven by the same measured force, do two slightly
+different starting states stay together or drift apart?** The rate at which
+they part is the *conditional Lyapunov exponent* λ.
+
+- **λ < 0**: the response is set by the force, and the starting state is
+  forgotten at the rate −λ. This holds for any stable structure, however
+  nonlinear (hardening spring, dead zone, joint softer in tension). A test
+  repeated with the same drive gives the same response.
+- **λ > 0**: the response also depends on where it started, and the
+  difference grows as exp(λt). This is chaos under random forcing. A
+  double-well (snap-through) oscillator driven hard enough to cross between
+  its wells does this.
+
+```python
+from cva_chaos import analyze_forced_chaos, plot_chaos
+ch = analyze_forced_chaos(inputd, datout, fs, label='0 dB', channels=[3])
+ch.table()       # lambda (1/s) with standard error, model check, verdict
+plot_chaos(ch)
+```
+
+**From one record.** A polynomial NARX model (`PolyNarx`, least squares,
+numpy only) is fitted to the measured input and response. You can also pass
+an already fitted `cva_nn.NarxModel` as `model=`. λ is then found in two
+ways:
+
+- `jacobian` (the default and the reference): the model is linearised at each
+  *measured* state, and a small difference is carried along the record by
+  those slopes.
+- `twin`: two copies of the model run on the measured force from states a
+  tiny distance apart (Benettin's method). This relies on the model's own
+  free run staying true to the record, and on the chaotic Duffing records it
+  was off by up to 40%, where `jacobian` stayed within about 10%.
+
+The record is cut into 8 segments to give a standard error. The verdict is
+*chaotic* when λ is more than two standard errors above zero, *not chaotic*
+when it is that far below, and *borderline* otherwise. The answer is only as
+good as the model, so the table and the page show the model check:
+one-step error under 5%, and a free run on the measured force with the same
+rms as the response to within 30% (`ch.model_ok`).
+
+- **Sampling.** Measurement noise matters most when the record is finely
+  sampled: the step from one sample to the next is then small beside the
+  noise, and the model comes out over-damped. The record is therefore
+  decimated first to about 20 samples per mean period (`decimate=`,
+  `samples_per_period=`), keeping the band that holds the power. On Duffing
+  records with 2% noise, 90 samples per period read λ 3-10 times too
+  negative. At 20 samples per period it read within 10%.
+- **Accelerometers.** The polynomial model is written in displacement,
+  where the restoring force is a polynomial. Fitted to acceleration directly,
+  it fails the model check. Use `integrate(accel, fs)` first (integration in
+  the frequency domain, with a high-pass at a quarter of the mean frequency).
+  For several channels, or a structure the polynomial does not fit, use a
+  `NarxModel`.
+- **Channels.** Each channel becomes a state variable of the model, so pick
+  a few channels that see the nonlinear element.
+
+**From repeated runs.** If the test can be run more than once with the same
+drive signal, comparing the responses needs no model:
+
+```python
+from cva_chaos import replica_consistency
+rp = replica_consistency([run1_out, run2_out, run3_out], fs,
+                         inputs=[run1_in, run2_in, run3_in])
+rp.verdict       # consistent / inconsistent / partly / drive not repeated
+```
+
+The consistency of the responses is compared with that of the inputs, which
+is the most the responses can reach given controller repeatability and
+noise. Responses that agree rule chaos out. Responses that part company
+while the inputs agree show sensitivity to the starting state. Pass the runs
+to `analyze_forced_chaos(..., replicas=, replica_inputs=)` to get both
+checks on one page. If the two disagree, the verdict reads *conflicting*.
+
+`cva_sim.simulate_duffing` gives Duffing records under a band-limited random
+force, along with the true λ from the variational equation.
+`run_duffing_chaos.py` sweeps the force on a double-well oscillator (δ = 0.1,
+2% noise on force and displacement) and writes to `results/chaos/`. A weak
+force keeps it in one well (λ < 0). From a force rms of about 0.2 it crosses
+between the wells and λ turns positive. The jacobian estimate follows the
+true value to within its error bars across the sweep. The hardening
+oscillator reads λ = −0.08 against a true −0.08, and repeated runs agree to
+a consistency of 1.000, where the chaotic oscillator's runs reach 0.35.
+
+![Conditional Lyapunov exponent against force level](docs/images/chaos_sweep.png)
+
 ## Time-block tracking
 
 `cva_block.py` answers a different question from the pipeline above: how do
