@@ -150,3 +150,114 @@ def simulate_chain(duration: float = 10.0, fs: float = 2500.0,
     return SimRecord(time=t_all, inputd=u[:, None], datout=acc, fs=fs,
                      tension=tension, softness_of_t=soft_fn,
                      f_comp=f_comp, zeta=zeta_ref * f_comp / f_ref)
+
+
+# ---------------------------------------------------------------------------
+# A Duffing oscillator under a measured random force
+# ---------------------------------------------------------------------------
+@dataclass
+class DuffingRecord:
+    time:    np.ndarray
+    inputd:  np.ndarray         # (N, 1) the force, as measured
+    datout:  np.ndarray         # (N, 1) displacement, as measured
+    fs:      float
+    accel:   np.ndarray         # (N, 1) acceleration, as measured
+    lyap:    float              # true conditional Lyapunov exponent, 1/s
+    params:  dict = field(default_factory=dict)
+
+
+def duffing_force(duration: float, fs: float, sigma: float,
+                  band: float = None, gamma: float = 0.0,
+                  omega: float = 1.0, seed: int = 0) -> np.ndarray:
+    """Random force of rms `sigma` (low-passed below `band` Hz when given,
+    otherwise white at the sample rate), plus gamma cos(omega t)."""
+    from scipy.signal import butter, sosfiltfilt
+    N = int(round(duration * fs))
+    w = np.random.default_rng(seed).standard_normal(N)
+    if band:
+        w = sosfiltfilt(butter(4, band, fs=fs, output='sos'), w)
+        w /= w.std()
+    return sigma * w + gamma * np.cos(omega * np.arange(N) / fs)
+
+
+def simulate_duffing(duration: float = 2000.0, fs: float = 20.0,
+                     alpha: float = -1.0, beta: float = 1.0,
+                     delta: float = 0.1, sigma: float = 1.0,
+                     band: float = 1.0, gamma: float = 0.0,
+                     omega: float = 1.0, x0=(0.1, 0.0), noise: float = 0.0,
+                     force=None, seed: int = 0, noise_seed: int = None,
+                     substeps: int = 4, skip: float = 0.1) -> DuffingRecord:
+    """
+    x'' + delta x' + alpha x + beta x^3 = u(t), with u a measured random force.
+
+    alpha = -1, beta = 1 is the double well; alpha = 1, beta = 1 a hardening
+    spring. The force is `force` if given, else duffing_force(...) with
+    `seed`. It is interpolated linearly between samples and each sample is
+    advanced in `substeps` Runge-Kutta steps.
+
+    lyap is the true conditional Lyapunov exponent: the growth rate of a
+    small difference in the initial state under the same force, from the
+    variational equation along the whole run (less the first `skip` of it).
+
+    noise adds measurement noise, as a fraction of each signal's rms, to
+    the recorded force, displacement and acceleration (seeded by
+    noise_seed, default seed + 1). The first `skip` of the run is dropped
+    from the record.
+
+    The same force with a slightly different x0 is a repeated run of a test
+    with the same drive signal (see cva_chaos.replica_consistency).
+    """
+    import math
+    u = (np.asarray(force, float).ravel() if force is not None else
+         duffing_force(duration, fs, sigma, band, gamma, omega, seed))
+    N = len(u)
+    h = 1.0 / fs / substeps
+    x, v = float(x0[0]), float(x0[1])
+    a, b = 1.0, 0.0                       # tangent vector
+    n0 = int(skip * N)
+    log_sum = 0.0
+    xs = np.empty(N)
+    acc = np.empty(N)
+
+    def f(x, v, p, q, F):
+        k = alpha + 3.0 * beta * x * x
+        return v, F - delta * v - alpha * x - beta * x ** 3, q, -k * p - delta * q
+
+    for i in range(N):
+        xs[i] = x
+        acc[i] = u[i] - delta * v - alpha * x - beta * x ** 3
+        if i == N - 1:
+            break
+        u0, du = u[i], (u[i + 1] - u[i]) / substeps
+        for s in range(substeps):
+            F0, Fm, F1 = u0 + du * s, u0 + du * (s + 0.5), u0 + du * (s + 1)
+            k1 = f(x, v, a, b, F0)
+            k2 = f(x + h / 2 * k1[0], v + h / 2 * k1[1],
+                   a + h / 2 * k1[2], b + h / 2 * k1[3], Fm)
+            k3 = f(x + h / 2 * k2[0], v + h / 2 * k2[1],
+                   a + h / 2 * k2[2], b + h / 2 * k2[3], Fm)
+            k4 = f(x + h * k3[0], v + h * k3[1],
+                   a + h * k3[2], b + h * k3[3], F1)
+            x += h / 6 * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0])
+            v += h / 6 * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1])
+            a += h / 6 * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2])
+            b += h / 6 * (k1[3] + 2 * k2[3] + 2 * k3[3] + k4[3])
+        n = math.hypot(a, b)
+        if i >= n0:
+            log_sum += math.log(n)
+        a, b = a / n, b / n
+    lyap = log_sum / ((N - 1 - n0) / fs)
+
+    u_m, x_m, a_m = u[n0:].copy(), xs[n0:], acc[n0:]
+    if noise:
+        rng = np.random.default_rng(seed + 1 if noise_seed is None
+                                    else noise_seed)
+        u_m = u_m + noise * u_m.std() * rng.standard_normal(len(u_m))
+        x_m = x_m + noise * x_m.std() * rng.standard_normal(len(x_m))
+        a_m = a_m + noise * a_m.std() * rng.standard_normal(len(a_m))
+    t = np.arange(len(u_m)) / fs
+    return DuffingRecord(time=t, inputd=u_m[:, None], datout=x_m[:, None],
+                         fs=fs, accel=a_m[:, None], lyap=float(lyap),
+                         params=dict(alpha=alpha, beta=beta, delta=delta,
+                                     sigma=sigma, band=band, gamma=gamma,
+                                     omega=omega, noise=noise))
