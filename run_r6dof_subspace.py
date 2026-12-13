@@ -263,7 +263,7 @@ def main(only=None):
         with contextlib.redirect_stdout(text):
             table(label, e)
         plot(label, e, OUT / f"subspace_{slug(label)}.png")
-    (OUT / 'tables.txt').write_text(text.getvalue())
+    (OUT / 'tables.txt').write_text(text.getvalue(), encoding='utf-8')
     print(text.getvalue())
     return res
 

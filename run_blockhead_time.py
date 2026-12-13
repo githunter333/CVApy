@@ -83,7 +83,7 @@ def main():
     text = '\n'.join(lines)
     out = OUT / 'blockhead_time'
     out.mkdir(parents=True, exist_ok=True)
-    (out / 'table.txt').write_text(text)
+    (out / 'table.txt').write_text(text, encoding='utf-8')
     print(text)
 
     import matplotlib
