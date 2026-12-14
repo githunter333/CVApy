@@ -994,6 +994,58 @@ process aborts in scikit-learn's clustering if PyTorch was loaded first.
 `cva_nn` loads scikit-learn first; do the same in any script that imports
 `torch` directly.
 
+## Replicating the response to a new input with a network
+
+Can a network trained on random-excitation records at several levels
+reproduce the acceleration response to a new random input?
+`run_nn_replicate.py` tests it on six systems, and `cva_replicate.py`
+holds the pieces for your own records:
+
+```python
+from cva_replicate import fit_levels, free_run_record, compare
+m = fit_levels([(u1, y1), (u2, y2), (u3, y3)], fs, lags=8, hidden=128)
+p = free_run_record(m, u_new, y_new)       # simulation, not one step ahead
+c = compare(y_new, p, fs, skip=m.reach)     # c.nrmse, c.psd_db, c.rms_ratio ...
+```
+
+`fit_levels` stacks the records and gives zero weight to the rows that
+reach back across a join. `free_run_record` starts from the first few
+measured samples and then sees only the measured input and its own
+predictions: the honest test, since a one-step prediction always looks
+good and hides drift.
+
+```bash
+python run_nn_replicate.py                 # all cases (about 15 min), then plots
+python run_nn_replicate.py chain chaotic   # some cases; each saves its own .npz
+python run_nn_replicate.py plot            # plots and tables from saved cases
+```
+
+Results (1% measurement noise on every record, so 1-2% is the floor;
+figures in `docs/images/nn_replicate/`):
+
+| system | trained at | test | free-run nrmse | PSD error |
+|---|---|---|---|---|
+| six-mass linear chain | levels 1, 3, 10 | level 2 / 5 | 1.6% / 2.0% | 0.0 dB |
+| r6dof linear records | first 40 s, 1x and 5x | last 20 s of each | 0.1% / 0.0% | 0.0 dB |
+| hardening Duffing | force rms 0.2, 0.5, 1.0 | 0.35 / 0.75 | 2.9% / 4.4% | 0.1 dB |
+| hardening Duffing | same | 1.5 (above the range) | 22% | 0.9 dB |
+| double well, one well | 0.03, 0.05, 0.07 | 0.06 | 8.8% | 0.2 dB |
+| double well, chaotic (λ>0) | 0.3, 0.6, 1.0 | 0.8 | 116% (waveform lost) | 1.6 dB |
+
+For the nonlinear systems the linear model of the same form gives 59-102%
+error, so the network is doing the work. In the chaotic case no model can
+follow the waveform: the true system run again from a state 1e-4 away does
+no better (130%). What matches there is the statistics: rms ratio 0.92,
+kurtosis 11.1 against 10.7, PSD within 1.6 dB (the true re-run: 2.2 dB).
+Use the chaos test (`cva_chaos`) to choose the target: a waveform match
+when λ < 0, a statistical match when λ > 0. Above the highest trained
+level the error grows quickly, so train up to the level you need.
+
+The Duffing records are decimated to 5 Hz, about 30 samples per natural
+period (see the chaos section on why). The network for them is larger
+(`lags=12, hidden=256`) than for the linear chain; with `hidden=64` the
+in-range errors were 5-25%.
+
 ## A ladder of models, and the poles they agree on
 
 A model with a few lags resolves only the modes with a moderate number of

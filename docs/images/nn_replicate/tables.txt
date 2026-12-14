@@ -1,0 +1,97 @@
+Free-run (simulation) prediction of the acceleration response to a new random input.
+nrmse: rms error / rms actual (0 exact; about 1.4 for two unrelated signals of the same rms).
+PSD dB: mean |predicted/actual| PSD ratio over the band within 30 dB of the peak.
+Measurement noise 1% on every record, so nrmse cannot go much below 1%.
+
+==============================================================================
+CHAIN
+
+  test: level 2 (trained 1, 3, 10)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   1.6%  1.000  1.000   1.00  3.00/ 3.00   0.03
+    linear model              1.5%  1.000  0.999   1.00  3.00/ 3.00   0.03
+      network, mass 1         1.4%  1.000  1.000   1.00  3.03/ 3.03   0.03
+      network, mass 2         1.5%  1.000  1.000   1.00  2.94/ 2.94   0.03
+      network, mass 3         1.6%  1.000  1.000   0.99  2.92/ 2.92   0.03
+      network, mass 4         1.7%  1.000  0.999   0.99  2.94/ 2.94   0.03
+      network, mass 5         1.8%  1.000  1.000   1.01  3.11/ 3.11   0.04
+      network, mass 6         1.8%  1.000  0.999   1.00  3.03/ 3.03   0.03
+
+  test: level 5 (trained 1, 3, 10)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   2.0%  1.000  0.999   1.00  2.98/ 2.98   0.04
+    linear model              1.8%  1.000  0.999   1.00  2.98/ 2.98   0.04
+      network, mass 1         1.5%  1.000  1.000   1.00  3.03/ 3.03   0.03
+      network, mass 2         1.7%  1.000  0.999   1.00  2.93/ 2.93   0.04
+      network, mass 3         1.9%  1.000  0.999   1.00  3.01/ 3.01   0.04
+      network, mass 4         2.2%  1.000  0.999   0.99  3.02/ 3.02   0.04
+      network, mass 5         2.4%  1.000  0.998   0.99  2.88/ 2.88   0.05
+      network, mass 6         2.4%  1.000  0.998   1.00  2.99/ 3.00   0.04
+
+==============================================================================
+R6DOF
+
+  test: 1x level, last 20 s
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   0.1%  1.000  1.000   1.00  2.80/ 2.80   0.00
+    linear model              0.1%  1.000  1.000   1.00  2.80/ 2.80   0.00
+      network, mass 1         0.1%  1.000  1.000   1.00  2.82/ 2.82   0.00
+      network, mass 2         0.1%  1.000  1.000   1.00  2.81/ 2.82   0.00
+      network, mass 3         0.1%  1.000  1.000   1.00  2.80/ 2.80   0.00
+      network, mass 4         0.1%  1.000  1.000   1.00  2.77/ 2.77   0.00
+      network, mass 5         0.1%  1.000  1.000   1.00  2.76/ 2.76   0.00
+      network, mass 6         0.1%  1.000  1.000   1.00  2.85/ 2.85   0.00
+
+  test: 5x level, last 20 s
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   0.0%  1.000  1.000   1.00  2.74/ 2.74   0.00
+    linear model              0.0%  1.000  1.000   1.00  2.74/ 2.74   0.00
+      network, mass 1         0.0%  1.000  1.000   1.00  2.71/ 2.71   0.00
+      network, mass 2         0.0%  1.000  1.000   1.00  2.65/ 2.65   0.00
+      network, mass 3         0.0%  1.000  1.000   1.00  2.60/ 2.60   0.00
+      network, mass 4         0.0%  1.000  1.000   1.00  2.66/ 2.66   0.00
+      network, mass 5         0.0%  1.000  1.000   1.00  2.81/ 2.81   0.00
+      network, mass 6         0.0%  1.000  1.000   1.00  3.04/ 3.04   0.00
+
+==============================================================================
+HARDENING
+true conditional Lyapunov exponent, 1/s: training -0.086, -0.061, -0.037; test -0.076, -0.039, -0.042
+
+  test: force rms 0.35 (inside trained 0.2, 0.5, 1)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   2.9%  1.000  1.003   1.02  5.37/ 5.46   0.08
+    linear model            101.7%  0.353  0.751   0.46  5.37/ 2.86   6.08
+    true system, replica      1.4%  1.000  1.000   1.00  5.37/ 5.37   0.02
+
+  test: force rms 0.75 (inside trained 0.2, 0.5, 1)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   4.4%  0.999  0.998   1.00  4.83/ 4.84   0.08
+    linear model             76.1%  0.649  0.623   0.51  4.83/ 2.89  10.51
+    true system, replica      1.4%  1.000  0.999   1.00  4.83/ 4.84   0.04
+
+  test: force rms 1.5 (ABOVE trained 0.2, 0.5, 1)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                  22.1%  0.975  0.994   0.88  7.26/ 6.85   0.91
+    linear model             82.3%  0.569  0.611   0.31  7.26/ 3.16  14.24
+    true system, replica      1.5%  1.000  1.000   1.00  7.26/ 7.24   0.03
+
+==============================================================================
+ONEWELL
+true conditional Lyapunov exponent, 1/s: training -0.050, -0.049, -0.037; test -0.040
+
+  test: force rms 0.06 (inside trained 0.03, 0.05, 0.07)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                   8.8%  0.996  0.994   0.98  2.99/ 2.97   0.17
+    linear model             58.7%  0.810  0.819   0.73  2.99/ 2.62   2.79
+    true system, replica      1.4%  1.000  1.000   1.00  2.99/ 2.99   0.03
+
+==============================================================================
+CHAOTIC
+true conditional Lyapunov exponent, 1/s: training +0.110, +0.141, +0.136; test +0.132
+
+  test: force rms 0.8 (inside trained 0.3, 0.6, 1)
+                            nrmse    corr  rms p/a  peak  kurt a/p  PSD dB
+    network                 116.0%  0.270  0.917   0.89 10.74/11.14   1.57
+    linear model             93.5%  0.355  0.363   0.20 10.74/ 3.08  25.03
+    true system, replica    129.7%  0.209  1.061   1.08 10.74/10.33   2.23
+
