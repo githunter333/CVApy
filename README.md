@@ -1046,6 +1046,76 @@ period (see the chaos section on why). The network for them is larger
 (`lags=12, hidden=256`) than for the linear chain; with `hidden=64` the
 in-range errors were 5-25%.
 
+## Solving for the drive that gives a target response
+
+The inverse problem: given a target acceleration waveform, find the drive
+that produces it. This is drive-file estimation, as in time waveform
+replication (TWR), with the network in place of the FRF. `cva_inverse.py`
+holds the tools and `run_nn_inverse.py` tests them against the true system.
+
+```python
+from cva_replicate import fit_levels
+from cva_inverse import narx_frf, frf_drive, solve_drive, twr_iterate, network_iterate
+net = fit_levels(records, fs, lags=12, hidden=256)       # as above
+lin = fit_levels(records, fs, lags=12, hidden=0)         # its linear part
+H = lambda f: narx_frf(lin, f)                           # parametric FRF
+u0 = frf_drive(H, None, fs, target, band=band)           # linear inverse
+sol = solve_drive(net, target, u_init=u0, band=band, fs=fs,
+                  u_limit=peak_trained_force, optimizer='lbfgs')
+# then on the real system: run sol.u, and if needed correct it
+h = network_iterate(run_system, net, target, sol.u, runs=2, band=band, fs=fs)
+```
+
+`solve_drive` cuts the record into overlapping windows, starts each from
+the target's own history, runs the network on its own predictions and
+adjusts the drive by L-BFGS until the run follows the target. The drive is
+kept inside the trained band, its size lightly penalised (which keeps it
+finite at antiresonances), and it can be force-limited with a smooth
+saturation at the largest trained input, so the network is not asked
+about levels it has not seen. `twr_iterate` is classic TWR on a system you
+can run (drive, measure, correct with the inverse FRF); `network_iterate`
+is the same loop with the network solving each correction.
+
+```bash
+python run_nn_inverse.py                 # chain, hardening, r6dof, then plots
+python run_nn_inverse.py chain           # one case
+python run_nn_inverse.py plot            # plots and tables from saved cases
+```
+
+Every target is the true system's response to a hidden drive at a level
+the network was not trained at, so an exact answer exists. Results (response error
+measured on the true system run with the solved drive; figures in
+`docs/images/nn_inverse/`):
+
+| system | trained at | target | FRF inverse | network drive | + network corrections (2 runs) |
+|---|---|---|---|---|---|
+| six-mass linear chain | levels 1, 3, 10 | level 5 | 0.70% | 0.45% | 0.10% |
+| hardening Duffing | force rms 0.2, 0.5, 1.0 | 0.5 | 150% | 2.7% | 0.40% |
+| hardening Duffing | same | 0.75 | 190% | 12.8% | 7.3% |
+| r6dof linear (measured) | first 40 s, 1x and 5x | last 20 s, 5x | - | 0.5% (network run) | - |
+
+On the linear chain the FRF inverse is already good and the network
+matches it; classic TWR from either start converges. On the hardening
+Duffing the linear inverse is useless (150-190%), and TWR with a linear FRF
+correction diverges even when started from the network's drive, since the
+FRF is wrong by more than the error being corrected. The network drive is
+within 3-13% on the first run, and with the network also solving the
+corrections the error falls on each run. There is no simulator for r6dof,
+so its check is the solved drive against the measured drive that made the
+target: 0.2% in the band where the system responds.
+
+The drive is only determined where it moves the response. Below the first
+Duffing mode and above the last chain mode, a different drive gives nearly
+the same acceleration, so the solved drive differs from the hidden one
+there (16-32% overall) while matching it in the response band. On a
+hardening system that slow part still matters a little, through the
+displacement it causes, which the network cannot see from 2.4 s of
+acceleration: that is the main limit at 0.75. The Duffing solve takes
+about 3 minutes on one thread; use `optimizer='lbfgs'` (Adam crawled on
+these problems). A chaotic system has no waveform answer over long
+records: match the PSD and statistics instead.
+
+
 ## A ladder of models, and the poles they agree on
 
 A model with a few lags resolves only the modes with a moderate number of

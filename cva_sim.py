@@ -85,7 +85,8 @@ def simulate_chain(duration: float = 10.0, fs: float = 2500.0,
                    softness: Union[float, Callable[[float], float]] = 0.0,
                    noise: float = 0.0, zeta_ref: float = 0.01,
                    f_ref: float = 300.0, substeps: int = 20,
-                   seed: int = 0, n_levels: int = 26) -> SimRecord:
+                   seed: int = 0, n_levels: int = 26,
+                   force=None) -> SimRecord:
     """
     Simulate the chain under a random force held constant over each sample.
 
@@ -97,10 +98,17 @@ def simulate_chain(duration: float = 10.0, fs: float = 2500.0,
     zeta_ref, f_ref : stiffness-proportional damping giving zeta_ref at
                f_ref Hz, so damping rises in proportion to frequency.
 
+    force    : the force to apply, one value per sample (held over the
+               sample), in place of the random force from `seed`. The
+               duration is then its length.
+
     Each sample is advanced in `substeps` exact linear steps, with the joint
     state re-read at every substep.
     """
     soft_fn = softness if callable(softness) else (lambda t, s=softness: s)
+    if force is not None:
+        force = np.asarray(force, float).ravel()
+        duration = len(force) / fs
     N = int(round(duration * fs))
     h = 1.0 / fs / substeps
     beta = 2.0 * zeta_ref / (2 * np.pi * f_ref)
@@ -126,7 +134,7 @@ def simulate_chain(duration: float = 10.0, fs: float = 2500.0,
     tens = [discrete(s) for s in levels]
 
     rng = np.random.default_rng(seed)
-    u = rng.standard_normal(N)
+    u = rng.standard_normal(N) if force is None else force.copy()
     x = np.zeros(2 * N_DOF)
     acc = np.zeros((N, N_DOF))
     tension = np.zeros(N, dtype=bool)
