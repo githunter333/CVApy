@@ -1199,6 +1199,20 @@ The network solve is force-limited to the largest trained drive
 (`u_limit`); without it the network bought a slightly better fit with
 drives three times the size the field event needed.
 
+**Random through the network, ASDs only.** `network_asd_drive(model, fs,
+asd_fn, Suu0, f0)` sets the drive CPSD (Suu = L L^H per line, cross terms
+free) so that the ASDs the FRF + network model predicts match the target:
+each iteration draws fresh random frames of drive from Suu, runs the model
+on them from rest, and reduces the dB error of the predicted ASDs by Adam
+on L. The drive is capped at the rms the model was trained to
+(`u_rms_limit`) and kept to the test band. `network_asd` gives the
+predicted ASDs for a drive CPSD, for the closed-loop correction (target
+times predicted over measured). `buzz_cpsd` builds the full target CPSD
+Rattlesnake's buzz method uses (spec ASDs, coherence and phase from flat
+random), for comparison. Three starts for the cross terms, results in
+the tables (`python run_level_ramp.py netrandom`, about 7 minutes).
+
+
 ```bash
 python run_level_ramp.py                 # ramp, bestfit, then plots (about 25 min)
 python run_level_ramp.py ramp            # one study

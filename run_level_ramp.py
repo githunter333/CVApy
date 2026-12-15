@@ -424,6 +424,125 @@ def case_bestfit():
 
 
 # ---------------------------------------------------------------------------
+# study 3: random through the network, ASDs only, cross terms free
+# ---------------------------------------------------------------------------
+NET_RAND = dict(iters=200, lr=0.02, frames=64)
+NET_RAND_CORR = dict(iters=80, lr=0.01, frames=64)
+NET_RAND_RUNS = 2
+
+
+def case_netrandom():
+    """Random with 2 drives and 4 controls, only the 4 ASDs specified (flat
+    2-16 Hz), at 0 dB on the nonlinear system. The drive CPSD is solved
+    through the FRF + network model (cva_ramp.network_asd_drive) from three
+    starts for the cross terms:
+      uncorrelated  flat uncorrelated drives: the algorithm sets the cross
+                    terms itself
+      buzz          Rattlesnake's buzz method: the ASDs with the coherence
+                    and phase the system shows under flat random, then the
+                    pseudo-inverse
+      ASD fit       the linear optimal fit of the ASDs with free cross terms
+                    (cva_ramp.asd_drive)
+    Each start is also run as it is (open loop). Then two closed-loop runs
+    correct the network solution by what the network got wrong (measured
+    over predicted ASD)."""
+    from cva_inverse import narx_frf
+    from cva_ramp import (asd_drive, buzz_cpsd, cpsd_drive, interp_cpsd,
+                          network_asd, network_asd_drive, realize,
+                          response_cpsd)
+    from cva_replicate import fit_levels
+    from scipy.signal import welch
+    sysm = system()
+    rng = np.random.default_rng(11)
+    n_id = 2048 if QUICK else SYSID_N
+    log('netrandom: identification at -12 dB and random runs at -6, -3, '
+        '0 dB (the data a ramp collects)')
+    recs = []
+    for i, L in enumerate([-12, -6, -3, 0]):
+        u = 10 ** (L / 20) * band_noise(n_id, 20 + i)
+        recs.append((noisy(u, rng), noisy(sysm.run(u), rng)))
+    lin = fit_levels(recs[:1], FS, lags=FIT['lags'], hidden=0)
+    log('netrandom: training the FRF + network model')
+    net = fit_levels(recs, FS, **fit_kw())
+    u_rms = max(float(np.asarray(u).std(0).max()) for u, _ in recs)
+
+    N = 2048 if QUICK else RANDOM_N
+    f = np.fft.rfftfreq(N, 1.0 / FS)
+    Hf = narx_frf(lin, f)
+    inb = (f >= ASD_BAND[0]) & (f <= ASD_BAND[1])
+    asd = np.zeros((len(f), 4))
+    asd[inb] = 1.0
+    S_fit = asd_drive(Hf, asd)
+    c = 1.0 / (np.real(np.einsum('fii->f', S_fit)).sum() * (f[1] - f[0])
+               / 2)
+    asd *= c
+    S_fit *= c
+    # buzz: the response CPSD to flat uncorrelated drives
+    buzz = response_cpsd(Hf, np.broadcast_to(np.eye(2), (len(f), 2, 2))
+                         .astype(complex))
+    S_buzz = cpsd_drive(Hf, buzz_cpsd(buzz, asd) * inb[:, None, None])
+    tr_fit = np.real(np.einsum('fii->f', S_fit)).sum()
+    S_unc = np.zeros_like(S_fit)
+    S_unc[inb] = np.eye(2) * tr_fit / (2 * inb.sum())
+    starts = dict(uncorrelated=S_unc, buzz=S_buzz, asd_fit=S_fit)
+
+    def afn(ff):
+        on = (ff >= ASD_BAND[0]) & (ff <= ASD_BAND[1])
+        return np.where(on[:, None], c, 0.0) * np.ones((1, 4))
+
+    def run_true(S, fS, seed):
+        u = realize(interp_cpsd(S, fS, f), FS, N, seed=seed)
+        fw, P = welch(sysm.run(u), FS, nperseg=256, axis=0)
+        return fw, P, u.std(0)
+
+    def score(fw, P):
+        m = (fw >= ASD_BAND[0] + 0.5) & (fw <= ASD_BAND[1] - 0.5)
+        db = 10 * np.log10(P[m] / c)
+        return np.sqrt((db ** 2).mean(0)), float((np.abs(db) <= 3).mean())
+
+    kw0, kw1 = dict(NET_RAND), dict(NET_RAND_CORR)
+    if QUICK:
+        kw0['iters'], kw1['iters'] = 20, 10
+    out = dict(fs=FS, c=c, res={})
+    for name, S0 in starts.items():
+        r = dict(runs=[], loss=[])
+        fw, P, ur = run_true(S0, f, 40)
+        r['start'] = (score(fw, P), ur, P)
+        log(f'netrandom {name}: start as it is, open loop: '
+            f'{np.round(score(fw, P)[0], 2)} dB, drive rms {np.round(ur, 2)}')
+        log(f'netrandom {name}: solving through the network')
+        S, fS, h = network_asd_drive(net, FS, afn, S0, f, u_rms_limit=u_rms,
+                                     verbose=True, **kw0)
+        r['loss'].append(h)
+        goal = afn
+        for run in range(NET_RAND_RUNS + 1):
+            fw, P, ur = run_true(S, fS, 41 + run)
+            sc = score(fw, P)
+            r['runs'].append((sc, ur, P))
+            log(f'netrandom {name}: network run {run}: '
+                f'{np.round(sc[0], 2)} dB, {sc[1]:.0%} of lines within '
+                f'3 dB, drive rms {np.round(ur, 2)}')
+            if run == NET_RAND_RUNS:
+                break
+            # correct by what the network got wrong: measured / predicted
+            Pn, fn = network_asd(net, FS, S, fS)
+            miss = np.stack([np.interp(fw, fn, Pn[:, i]) / P[:, i]
+                             for i in range(4)], 1)
+
+            def goal(ff, g0=goal, fw=fw, miss=miss):
+                m = np.stack([np.interp(ff, fw, miss[:, i])
+                              for i in range(4)], 1)
+                return g0(ff) * m ** 0.7
+
+            S, fS, h = network_asd_drive(net, FS, goal, S, fS,
+                                         u_rms_limit=u_rms, **kw1)
+            r['loss'].append(h)
+        r['fw'] = fw
+        out['res'][name] = r
+    save('netrandom', out)
+
+
+# ---------------------------------------------------------------------------
 # tables and plots
 # ---------------------------------------------------------------------------
 NAMES = dict(frf='FRF + TWR', fixed='fixed network',
@@ -436,7 +555,7 @@ def main_window_err(tgt, y, tw):
     return np.sqrt(((y[m] - tgt[m]) ** 2).mean(0)) / tgt[m].std(0)
 
 
-def tables(ramp, best):
+def tables(ramp, best, nr=None):
     lines = []
     w = lines.append
     if ramp is not None:
@@ -544,7 +663,73 @@ def tables(ramp, best):
             e = main_window_err(tgt, tr['resp'][k], tw)
             w(f'  {lbl[k]:<36s}' + ''.join(f'{v:7.1%}' for v in e)
               + f'   drive rms {np.round(tr["drives"][k].std(0), 2)}')
+    if nr is not None:
+        w('')
+        w('=' * 78)
+        w('RANDOM THROUGH THE NETWORK: 2 drives, 4 flat ASDs (2-16 Hz), cross '
+          'terms free, 0 dB')
+        w('rms dB error of each control ASD on the nonlinear system, and the '
+          'share of lines within +/-3 dB')
+        w('                                        c1     c2     c3     c4'
+          '   within 3 dB')
+        lbl = dict(uncorrelated='uncorrelated drives (algorithm sets)',
+                   buzz='buzz cross terms (Rattlesnake)',
+                   asd_fit='linear optimal ASD fit')
+        for k, r in nr['res'].items():
+            (e, ok), _, _ = r['start']
+            w(f'  {lbl[k]:<36s}' + ''.join(f'{v:7.2f}' for v in e)
+              + f'   {ok:6.0%}   the start as it is (linear, open loop)')
+            for i, ((e, ok), _, _) in enumerate(r['runs']):
+                tag = ('network solve' if i == 0
+                       else f'network, after {i} correction(s)')
+                w(f'  {"":<36s}' + ''.join(f'{v:7.2f}' for v in e)
+                  + f'   {ok:6.0%}   {tag}')
+            h = r['loss'][0]
+            w(f'  {"":<36s}network loss (rms dB, its own prediction): '
+              f'first 10 iters {10 * np.sqrt(h[:10].mean()):.2f}, '
+              f'last 10 {10 * np.sqrt(h[-10:].mean()):.2f}')
     return '\n'.join(lines) + '\n'
+
+
+def plot_netrandom(d, path):
+    import matplotlib.pyplot as plt
+    res = d['res']
+    col = dict(uncorrelated='tab:green', buzz='tab:orange',
+               asd_fit='tab:blue')
+    lbl = dict(uncorrelated='uncorrelated start', buzz='buzz start',
+               asd_fit='linear ASD-fit start')
+    fig = plt.figure(figsize=(12, 7.5))
+    gs = fig.add_gridspec(2, 3)
+    ax = fig.add_subplot(gs[:, 0])
+    for k, r in res.items():
+        h = np.concatenate(r['loss'])
+        n0 = len(r['loss'][0])
+        ax.semilogy(10 * np.sqrt(np.convolve(h, np.ones(5) / 5, 'valid')),
+                    color=col[k], label=lbl[k])
+        ax.axvline(n0, color='0.8', lw=0.8)
+    ax.set_xlabel('iteration (after the line: closed-loop re-solves)')
+    ax.set_ylabel('rms ASD error the network predicts, dB')
+    ax.grid(True, which='both', alpha=0.3)
+    ax.legend(fontsize=8)
+    ax.set_title('Convergence', fontsize=10)
+    for i in range(4):
+        ax = fig.add_subplot(gs[i // 2, 1 + i % 2])
+        ax.axhline(d['c'], color='k', lw=2, label='target')
+        for k, r in res.items():
+            ax.semilogy(r['fw'], r['runs'][-1][2][:, i], color=col[k],
+                        lw=1, label=lbl[k])
+        ax.set_xlim(0, 20)
+        ax.set_ylim(d['c'] / 30, d['c'] * 30)
+        ax.set_yscale('log')
+        ax.set_title(f'control {i + 1}, last closed-loop run', fontsize=9)
+        ax.grid(True, which='both', alpha=0.3)
+        if i == 0:
+            ax.legend(fontsize=7)
+    fig.suptitle('Random through the FRF + network model, ASDs only, '
+                 'cross terms free', fontsize=11)
+    fig.tight_layout()
+    fig.savefig(path, dpi=130)
+    plt.close(fig)
 
 
 def plot_ramp(d, path_err, path_spread, path_time):
@@ -674,11 +859,11 @@ def plot_bestfit(d, path_asd, path_time):
 def plots():
     import matplotlib
     matplotlib.use('Agg')
-    ramp, best = load('ramp'), load('bestfit')
-    if ramp is None and best is None:
+    ramp, best, nr = load('ramp'), load('bestfit'), load('netrandom')
+    if ramp is None and best is None and nr is None:
         log('nothing to plot yet')
         return
-    text = tables(ramp, best)
+    text = tables(ramp, best, nr)
     (OUT / 'tables.txt').write_text(text, encoding='utf-8')
     print(text)
     if ramp is not None:
@@ -686,10 +871,12 @@ def plots():
                   OUT / 'ramp_time.png')
     if best is not None:
         plot_bestfit(best, OUT / 'bestfit_asd.png', OUT / 'bestfit_time.png')
+    if nr is not None:
+        plot_netrandom(nr, OUT / 'netrandom.png')
     log(f'written to {OUT}/')
 
 
-CASES = dict(ramp=case_ramp, bestfit=case_bestfit)
+CASES = dict(ramp=case_ramp, bestfit=case_bestfit, netrandom=case_netrandom)
 
 
 def main(args=None):

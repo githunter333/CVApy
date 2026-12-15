@@ -327,3 +327,211 @@ def bestfit_iterate(system: Callable, model, target, u0, runs: int = 1,
         u = solve_drive(model, goal, u_init=u, weights=weights,
                         time_weights=time_weights, **solve_kw).u
     return TwrHistory(drives=drives, responses=resp, nrmse=np.array(errs))
+
+
+# ---------------------------------------------------------------------------
+# random control through the network: the drive CPSD for target ASDs
+# ---------------------------------------------------------------------------
+def buzz_cpsd(Syy_buzz, asd):
+    """A full target CPSD from target ASDs and a buzz test, as Rattlesnake's
+    buzz control does: the ASDs of the specification, the coherence and
+    phase between controls that the system shows under flat uncorrelated
+    random (the buzz CPSD, (n_f, n_out, n_out), on the same lines)."""
+    d = np.sqrt(np.maximum(np.real(np.einsum('fii->fi', Syy_buzz)), 1e-300))
+    C = Syy_buzz / (d[:, :, None] * d[:, None, :])      # coherence, phase
+    s = np.sqrt(np.asarray(asd, float))
+    return C * (s[:, :, None] * s[:, None, :])
+
+
+def interp_cpsd(S, f_from, f_to):
+    """A CPSD (n_f, n, n) on new lines, entry by entry (an average of two
+    CPSD matrices is a CPSD, so the result stays one); zero outside."""
+    out = np.zeros((len(f_to),) + S.shape[1:], complex)
+    for i in range(S.shape[1]):
+        for j in range(S.shape[2]):
+            out[:, i, j] = (np.interp(f_to, f_from, S[:, i, j].real,
+                                      left=0, right=0)
+                            + 1j * np.interp(f_to, f_from, S[:, i, j].imag,
+                                             left=0, right=0))
+    return out
+
+
+class _FrameModel:
+    """Batched free runs of a NarxModel from rest over short frames, with
+    the drive made from a CPSD: the network's view of a random test."""
+
+    def __init__(self, model, fs: float, seg: int, settle: int):
+        from cva_inverse import _Stepper
+        torch = _torch()
+        self.torch = torch
+        self.step = _Stepper(model)
+        self.D, self.M = model.taps, model.reach
+        self.n_out, self.n_in = model.n_out, model.n_in
+        self.fs, self.seg, self.settle = fs, seg, settle
+        self.T = seg + settle
+        self.f = np.fft.rfftfreq(self.T, 1.0 / fs)          # drive lines
+        self.fw = np.fft.rfftfreq(seg, 1.0 / fs)            # ASD lines
+        w = np.hanning(seg)
+        self.win = torch.as_tensor(w)
+        self.wscale = 2.0 / (fs * (w ** 2).sum())
+        if model.net is not None:
+            model.net.eval()
+            for p in model.net.parameters():
+                p.requires_grad_(False)
+
+    def drives(self, L, Z):
+        """Frames of drive (B, T, n_in) from L (n_f, n_in, n_in) complex
+        and Z (B, n_f, n_in) complex normal."""
+        torch = self.torch
+        X = torch.einsum('fij,bfj->bfi', L, Z) * np.sqrt(self.fs * self.T
+                                                         / 2.0)
+        X = X.clone()
+        X[:, 0] = 0
+        return torch.fft.irfft(X, n=self.T, dim=1)
+
+    def asd(self, u):
+        """Predicted response ASDs (n_fw, n_out), averaged over frames."""
+        torch = self.torch
+        B = u.shape[0]
+        M, D = self.M, self.D
+        up = torch.cat([torch.zeros(B, M, self.n_in), u], dim=1)
+        hist = [torch.zeros(B, self.n_out) for _ in range(M)]
+        ys = []
+        for t in range(M, M + self.T):
+            x = torch.cat([hist[d - 1] for d in D] + [up[:, t]]
+                          + [up[:, t - d] for d in D], dim=1)
+            y = self.step(x)
+            ys.append(y)
+            hist = [y] + hist[:-1]
+        Y = torch.stack(ys[self.settle:], dim=1)            # (B, seg, n_out)
+        F = torch.fft.rfft(Y * self.win[None, :, None], dim=1)
+        return (F.abs() ** 2).mean(0) * self.wscale
+
+
+def network_asd_drive(model, fs: float, asd_fn, Suu0, f0, weights=None,
+                      seg: int = 256, settle: int = 192, frames: int = 64,
+                      iters: int = 200, lr: float = 0.03, seed: int = 0,
+                      u_rms_limit: float = None, limit_weight: float = 10.0,
+                      verbose: bool = False, log_every: int = 25):
+    """Random control through the network: the drive CPSD whose response
+    ASDs, as the network predicts them, best fit the target ASDs, with the
+    cross terms (phase and coherence between controls) left free.
+
+    The drive CPSD is Suu = L L^H on the lines of a frame of seg + settle
+    samples. Each iteration draws `frames` random frames of drive from it,
+    runs the network on them from rest, takes the ASD of the last `seg`
+    samples of each response (Hann window) and reduces
+        mean over lines of  sum_k w_k^2 (log10 Pyy_kk - log10 asd_k)^2
+    by Adam on L. Fresh random frames each iteration keep it from fitting
+    one realization.
+
+    model  : NarxModel (the hybrid: FRF plus network)
+    asd_fn : function of frequency (Hz) giving the target ASDs (n, n_out);
+             zero where there is no target (those lines do not count)
+    Suu0, f0 : the starting drive CPSD (n_f0, n_in, n_in) on lines f0;
+             the drive is kept to the lines where it is not zero
+    u_rms_limit : rms drive (each drive) the network was trained up to.
+             Above it the loss is raised by limit_weight * (excess share)^2,
+             so the network cannot buy a better predicted fit with drives
+             it has never seen (it will, and the real system then misses
+             by far more).
+    Returns (Suu on lines f, f, history of the loss)."""
+    torch = _torch()
+    fm = _FrameModel(model, fs, seg, settle)
+    S0 = interp_cpsd(np.asarray(Suu0), np.asarray(f0), fm.f)
+    n_f, n_in = len(fm.f), model.n_in
+    L0 = np.zeros((n_f, n_in, n_in), complex)
+    tr = max(np.real(np.trace(S0, axis1=1, axis2=2)).max(), 1e-300)
+    for j in range(n_f):
+        S = 0.5 * (S0[j] + S0[j].conj().T)
+        ev, V = np.linalg.eigh(S)
+        S = V @ np.diag(np.maximum(ev, 0) + 1e-6 * tr) @ V.conj().T
+        L0[j] = np.linalg.cholesky(S)
+    scale = np.sqrt(tr)
+    tril = np.tril_indices(n_in)
+    Lr = torch.tensor(L0.real / scale, requires_grad=True)
+    Li = torch.tensor(L0.imag / scale, requires_grad=True)
+    mask = torch.zeros(n_in, n_in, dtype=torch.float64)
+    mask[tril] = 1.0
+    T = np.asarray(asd_fn(fm.fw), float)
+    on = torch.as_tensor(T > 0)
+    lt = torch.as_tensor(np.log10(np.where(T > 0, T, 1.0)))
+    w = torch.as_tensor(np.ones(T.shape[1]) if weights is None
+                        else np.asarray(weights, float))
+    rng = torch.Generator().manual_seed(seed)
+
+    # the drive stays on the lines where the start has any: no drive is
+    # grown outside the test band
+    act = torch.as_tensor((np.real(np.trace(S0, axis1=1, axis2=2))
+                           > 1e-9 * tr).astype(float))[:, None, None]
+
+    def L_of(lr_, li_):
+        return torch.complex(lr_ * mask * act, li_ * mask * act) * scale
+
+    def loss_of(P):
+        e = (torch.log10(P.clamp_min(1e-300)) - lt) * w
+        return (e[on] ** 2).mean()
+
+    opt = torch.optim.Adam([Lr, Li], lr=lr)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, max(iters, 1))
+    hist, best, best_L = [], np.inf, None
+    for it in range(iters):
+        Z = torch.complex(torch.randn(frames, n_f, n_in, generator=rng,
+                                      dtype=torch.float64),
+                          torch.randn(frames, n_f, n_in, generator=rng,
+                                      dtype=torch.float64)) / np.sqrt(2)
+        u = fm.drives(L_of(Lr, Li), Z)
+        P = fm.asd(u)
+        loss = loss_of(P)
+        if u_rms_limit:
+            ex = torch.relu(u.pow(2).mean((0, 1)).sqrt() / u_rms_limit - 1)
+            loss = loss + limit_weight * (ex ** 2).sum()
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        sched.step()
+        v = float(loss.detach())
+        hist.append(v)
+        # the loss is noisy (random frames): keep a running best of a
+        # smoothed value
+        sm = np.mean(hist[-10:])
+        if it >= 10 and sm < best:
+            best = sm
+            best_L = L_of(Lr, Li).detach().numpy().copy()
+        if verbose and it % log_every == 0:
+            print(f'    iter {it:4d}: rms ASD error {10 * np.sqrt(v):.2f} dB'
+                  ' (network, this draw)', flush=True)
+    if best_L is None:
+        best_L = L_of(Lr, Li).detach().numpy()
+    if model.net is not None:
+        for p in model.net.parameters():
+            p.requires_grad_(True)
+    Suu = np.einsum('fij,fkj->fik', best_L, best_L.conj())
+    return Suu, fm.f, np.array(hist)
+
+
+def network_asd(model, fs: float, Suu, f, seg: int = 256, settle: int = 192,
+                frames: int = 256, seed: int = 1):
+    """The response ASDs the network predicts for drive CPSD Suu (on lines
+    f): (asd (n_fw, n_out), fw)."""
+    torch = _torch()
+    fm = _FrameModel(model, fs, seg, settle)
+    S = interp_cpsd(np.asarray(Suu), np.asarray(f), fm.f)
+    L = np.zeros_like(S)
+    for j in range(len(fm.f)):
+        ev, V = np.linalg.eigh(0.5 * (S[j] + S[j].conj().T))
+        L[j] = V @ np.diag(np.sqrt(np.maximum(ev, 0)))
+    rng = torch.Generator().manual_seed(seed)
+    out = 0.0
+    with torch.no_grad():
+        for _ in range(frames // 64):
+            Z = torch.complex(torch.randn(64, len(fm.f), model.n_in,
+                                          generator=rng, dtype=torch.float64),
+                              torch.randn(64, len(fm.f), model.n_in,
+                                          generator=rng, dtype=torch.float64)
+                              ) / np.sqrt(2)
+            out = out + fm.asd(fm.drives(torch.as_tensor(L), Z)).numpy()
+    if model.net is not None:
+        for p in model.net.parameters():
+            p.requires_grad_(True)
+    return out / (frames // 64), fm.fw
