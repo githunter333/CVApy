@@ -269,3 +269,122 @@ def simulate_duffing(duration: float = 2000.0, fs: float = 20.0,
                          params=dict(alpha=alpha, beta=beta, delta=delta,
                                      sigma=sigma, band=band, gamma=gamma,
                                      omega=omega, noise=noise))
+
+
+# ---------------------------------------------------------------------------
+# A four-mass chain with two drives and a hardening joint (MIMO, nonlinear)
+# ---------------------------------------------------------------------------
+@dataclass
+class MimoChain:
+    """x'' M + C x' + K x + beta (x[jb] - x[ja])^3 at the joint = B u.
+
+    Four unit masses in a line, fixed to ground at both ends by springs
+    of the same stiffness. Force on mass 1 and mass 4 (two drives),
+    accelerations at all four masses (four controls): more controls than
+    drives, as on most multi-shaker tests. The spring between masses 2
+    and 3 hardens: beta = 0 is the linear chain.
+
+    f_top   : the highest mode, Hz (the four modes are spread 3.1 : 1)
+    zeta    : damping ratio, the same at the lowest and highest mode
+              (Rayleigh damping, a little less in between)
+    """
+    fs: float = 64.0
+    f_top: float = 12.0
+    zeta: float = 0.03
+    beta: float = 0.0
+    drives: tuple = (0, 3)
+    joint: tuple = (1, 2)
+    substeps: int = 8
+
+    def matrices(self):
+        n = 4
+        k = (2 * np.pi * self.f_top / (2 * np.sin(4 * np.pi / 10))) ** 2
+        K = k * (2 * np.eye(n) - np.eye(n, k=1) - np.eye(n, k=-1))
+        w = np.sqrt(np.linalg.eigvalsh(K))
+        w1, w4 = w[0], w[-1]
+        b = 2 * self.zeta / (w1 + w4)
+        a = b * w1 * w4
+        C = a * np.eye(n) + b * K
+        B = np.zeros((n, len(self.drives)))
+        for j, d in enumerate(self.drives):
+            B[d, j] = 1.0
+        return K, C, B
+
+    def modes(self):
+        K, _, _ = self.matrices()
+        return np.sqrt(np.linalg.eigvalsh(K)) / (2 * np.pi)
+
+    def run(self, u, noise: float = 0.0, seed: int = 0):
+        """Accelerations (N, 4) for drives u (N, 2), starting at rest.
+        Each sample is advanced in `substeps` exact linear steps with the
+        drive interpolated linearly and the joint force held over each
+        substep. noise adds measurement noise to the accelerations, as a
+        fraction of each channel's rms."""
+        u = np.asarray(u, float).reshape(len(u), -1)
+        N, n = len(u), 4
+        K, C, B = self.matrices()
+        A = np.zeros((2 * n, 2 * n))
+        A[:n, n:] = np.eye(n)
+        A[n:, :n] = -K
+        A[n:, n:] = -C
+        h = 1.0 / self.fs / self.substeps
+        # exact step for a force held over the substep
+        Aa = np.zeros((2 * n + n, 2 * n + n))
+        Aa[:2 * n, :2 * n] = A
+        Aa[n:2 * n, 2 * n:] = np.eye(n)
+        E = expm(Aa * h)
+        Ad, Bd = E[:2 * n, :2 * n], E[:2 * n, 2 * n:]
+        ja, jb = self.joint
+        s = np.zeros(2 * n)
+        acc = np.empty((N, n))
+        un = np.vstack([u, u[-1:]])
+        fr = np.arange(self.substeps + 1)[:-1] / self.substeps
+        for i in range(N):
+            d = s[jb] - s[ja]
+            fj = self.beta * d ** 3
+            fnl = np.zeros(n)
+            fnl[ja], fnl[jb] = fj, -fj
+            acc[i] = B @ u[i] - K @ s[:n] - C @ s[n:] + fnl
+            for r in fr:
+                F = B @ (un[i] + r * (un[i + 1] - un[i]))
+                d = s[jb] - s[ja]
+                fj = self.beta * d ** 3
+                F[ja] += fj
+                F[jb] -= fj
+                s = Ad @ s + Bd @ F
+        if noise:
+            rng = np.random.default_rng(seed)
+            acc = acc + noise * acc.std(0) * rng.standard_normal(acc.shape)
+        return acc
+
+    def joint_share(self, u):
+        """rms of the joint's cubic force over rms of its linear spring
+        force, for drives u: how nonlinear the run is."""
+        b0 = self.beta
+        K, _, _ = self.matrices()
+        k = -K[0, 1]
+        # displacement from the linear run is close enough for a measure
+        self.beta = 0.0
+        x = self._disp(u)
+        self.beta = b0
+        d = x[:, self.joint[1]] - x[:, self.joint[0]]
+        return float(np.std(b0 * d ** 3) / np.std(k * d))
+
+    def _disp(self, u):
+        u = np.asarray(u, float).reshape(len(u), -1)
+        K, C, B = self.matrices()
+        n = 4
+        A = np.zeros((2 * n, 2 * n))
+        A[:n, n:] = np.eye(n)
+        A[n:, :n] = -K
+        A[n:, n:] = -C
+        Aa = np.zeros((3 * n, 3 * n))
+        Aa[:2 * n, :2 * n] = A
+        Aa[n:2 * n, 2 * n:] = np.eye(n)
+        E = expm(Aa / self.fs)
+        s = np.zeros(2 * n)
+        out = np.empty((len(u), n))
+        for i in range(len(u)):
+            out[i] = s[:n]
+            s = E[:2 * n, :2 * n] @ s + E[:2 * n, 2 * n:] @ (B @ u[i])
+        return out

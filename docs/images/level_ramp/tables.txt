@@ -1,0 +1,67 @@
+LEVEL RAMP: -12 dB to 0 dB in 3 dB steps, 2 drives, controls at the 2 drive points,
+4 accelerations measured, hardening joint. Identification at -12 dB only.
+nrmse = rms error / rms target, mean over the 2 controls.
+run 0 is the first drive at a level (before any correction at that level).
+
+Response nrmse, run 0 -> after 4 corrections
+  level                    FRF + TWR             fixed network          learning network
+  -12 dB          1.7% ->     0.7%          2.4% ->     2.5%          2.4% ->     2.5%  
+   -9 dB          3.9% ->     0.7%          4.2% ->     2.5%          3.5% ->     2.4%  
+   -6 dB          8.2% ->     0.7%         12.6% ->     2.3%          6.5% ->     2.2%  
+   -3 dB         19.3% ->     1.2%         42.3% ->    14.4%         13.2% ->     1.7%  
+   +0 dB         38.6% ->    88.5%         84.4% ->     nan%         18.7% ->     1.2%  
+
+ASD error (rms dB over the band), run 0 -> final
+  level                    FRF + TWR             fixed network          learning network
+  -12 dB        0.15 dB ->  0.03 dB       0.09 dB ->  0.10 dB       0.09 dB ->  0.11 dB 
+   -9 dB        0.11 dB ->  0.02 dB       0.12 dB ->  0.09 dB       0.10 dB ->  0.09 dB 
+   -6 dB        0.21 dB ->  0.03 dB       0.32 dB ->  0.07 dB       0.18 dB ->  0.11 dB 
+   -3 dB        0.43 dB ->  0.03 dB       0.90 dB ->  0.19 dB       0.30 dB ->  0.07 dB 
+   +0 dB        0.74 dB ->  1.94 dB       1.59 dB ->   nan dB       0.37 dB ->  0.07 dB 
+
+Largest peak response / target peak on run 0 (over 1 = overtest)
+  level                    FRF + TWR             fixed network          learning network
+  -12 dB                        1.01                      1.00                      1.00
+   -9 dB                        1.03                      1.03                      1.02
+   -6 dB                        1.06                      1.11                      1.05
+   -3 dB                        1.15                      1.35                      1.11
+   +0 dB                        1.23                      1.67                      1.10
+
+Network's own error on each level's first run (its free run on the drive, against the measurement)
+  a warning: it grows by a steady factor per 3 dB, so the size of the next step can be judged from the trend before it is taken
+  level        fixed network    learning network
+  -12 dB                1.3%                1.3%
+   -9 dB                3.8%                3.1%
+   -6 dB               11.9%                6.9%
+   -3 dB               36.4%               13.6%
+   +0 dB               65.3%               20.7%
+
+==============================================================================
+BEST FIT, RANDOM: flat ASD 2-16 Hz on 4 uncorrelated controls, 2 drives, 0 dB
+rms dB error of each control ASD over the band, and the share of lines within +/-3 dB
+                                        c1     c2     c3     c4   within 3 dB
+  pinv of full CPSD                      2.71   5.73   5.72   2.71      49%   linear prediction (the shortfall known before the test)
+                                         2.80   5.70   5.33   2.79      49%   nonlinear system, open loop
+  ASD fit, free cross terms              1.91   1.90   1.90   1.89      85%   linear prediction (the shortfall known before the test)
+                                         1.68   1.84   1.87   1.70      87%   nonlinear system, open loop
+                                         1.83   1.75   1.78   1.82      87%   nonlinear system, after 1 ASD correction(s)
+                                         1.96   1.69   1.64   1.98      88%   nonlinear system, after 2 ASD correction(s)
+                                         1.95   1.70   1.70   1.98      87%   nonlinear system, after 3 ASD correction(s)
+  ASD fit, controls 1,3 weighted 3:1     0.18   2.38   0.36   4.00      90%   linear prediction (the shortfall known before the test)
+                                         0.51   2.24   0.73   3.56      91%   nonlinear system, open loop
+                                         0.67   2.13   0.70   3.68      92%   nonlinear system, after 1 ASD correction(s)
+                                         0.73   2.03   0.61   3.84      92%   nonlinear system, after 2 ASD correction(s)
+                                         0.78   2.06   0.71   3.82      92%   nonlinear system, after 3 ASD correction(s)
+
+==============================================================================
+BEST FIT, TRANSIENT: a field burst with a third force where the lab has no shaker; 2 lab drives, 4 controls
+channel weights [1.0, 0.3, 1.0, 0.3], main pulse 1.0-3.5 s weight 1, the rest 0.1
+nrmse over the main pulse, per control; true nonlinear system unless noted
+                                        c1     c2     c3     c4
+  linear reachable part, equal wts      31.8%  31.4%  17.9%  15.1%   (prediction)
+  linear reachable part, weighted       14.4%  55.1%  10.0%  42.7%   (prediction)
+  FRF pinv, equal weights               45.3%  39.6%  41.5%  32.9%   drive rms [0.51 0.4 ]
+  FRF pinv, channel weights             43.1%  59.9%  51.0%  58.6%   drive rms [0.52 0.46]
+  linear model, channel+time wts        42.6%  59.6%  50.5%  58.0%   drive rms [0.51 0.45]
+  network, channel+time wts             21.2%  45.9%  21.6%  51.5%   drive rms [0.49 0.6 ]
+  network, after 1 correction           19.5%  50.7%  16.9%  57.4%   drive rms [0.52 0.68]

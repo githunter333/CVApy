@@ -1116,6 +1116,98 @@ these problems). A chaotic system has no waveform answer over long
 records: match the PSD and statistics instead.
 
 
+## Level ramps and more controls than drives
+
+Two problems of multi-shaker control that a low-level model does not
+solve on its own, prototyped in `cva_ramp.py` and `run_level_ramp.py` on
+a simulated article with two drives, four accelerations and a hardening
+joint (`cva_sim.MimoChain`; at -12 dB the joint barely acts, at 0 dB the
+response is 40% off linear).
+
+**The level ramp.** System identification is a random run at -12 dB; the
+test then steps to 0 dB in 3 dB steps, so the higher levels are not in the
+training data. `update_network(model, records)` fine-tunes the network on
+every run's data as the test goes, keeping the FRF from identification as
+its linear part (a hybrid: FRF plus a network that learns only what the
+FRF misses). Each level's first drive is solved through the network from
+the last level's drive carried up 3 dB, allowing for the network's error
+on the last run; corrections are solved through the network for the
+target less what the network got wrong on the run.
+
+```python
+from cva_ramp import update_network
+data = [sysid]
+for level in levels:
+    ...                                   # run, measure y
+    data.append((u, y))
+    update_network(net, data)             # FRF part kept, network fine-tuned
+```
+
+Response error (2 controls at the drive points), first run at each level
+and after 4 corrections:
+
+| level | FRF + TWR | network trained at -12 dB only | network updated as it ramps |
+|---|---|---|---|
+| -12 dB | 1.7% -> 0.7% | 2.4% -> 2.5% | 2.4% -> 2.5% |
+| -6 dB | 8.2% -> 0.7% | 12.6% -> 2.3% | 6.5% -> 2.2% |
+| -3 dB | 19.3% -> 1.2% | 42.3% -> 14.4% | 13.2% -> 1.7% |
+| 0 dB | 38.6% -> 88.5% (diverges) | 84.4% -> diverges | 18.7% -> 1.2% |
+
+Near linear, FRF + TWR is the more precise (the network corrections level
+off near 2%). At 0 dB the FRF correction is too wrong to converge, and a
+network that never saw the higher levels is worse than the FRF (first-run
+peak 1.67x the target's: an overtest). Learning as the test ramps is what
+makes the network useful: the first run at 0 dB peaks at 1.10x the target
+against 1.23x for FRF + TWR, and four runs bring it to 1.2%. The warning
+before a step is the network's own error on the last run (its free run
+against the measurement): it grows by a steady factor per 3 dB and tracks
+the control error. Several networks trained alike were tried as a warning
+too and did not work: they all start from the FRF and extrapolate the same
+way, so they agree while all wrong.
+
+**More controls than drives.** The target is then out of reach in
+general, and the drive is a weighted best fit.
+
+* `reachable_waveform(H, fs, target, weights)`: the part of a waveform the
+  drives can produce (linear model), so the shortfall is seen before the
+  test.
+* Random: `asd_drive(Hf, asd, weights)` fits the control ASDs alone, the
+  cross terms left free, error in dB, controls weighted; `cpsd_drive` is
+  the pseudo-inverse of the full CPSD for comparison; `realize` makes the
+  drive. For four uncorrelated flat ASDs from two drives, the full-CPSD
+  pseudo-inverse misses by 2.7-5.7 dB rms (49% of lines within 3 dB); the
+  ASD fit by 1.9 dB (87%); weighting controls 1 and 3 by 3:1 puts them at
+  0.5-0.8 dB on the nonlinear system, paid for by controls 2 and 4.
+* Transient: `solve_drive(..., weights=, time_weights=)` weights controls
+  and stretches of time (main pulse over ringing), and
+  `bestfit_iterate` corrects on the real system by what the model got
+  wrong (measured less predicted), not by the tracking error, which holds
+  the unreachable part and would push the drive up run after run. A field
+  burst made with a third force where the lab has no shaker, replicated
+  with two drives at 0 dB (error over the main pulse, priority controls
+  1 and 3):
+
+| drive | c1 | c3 |
+|---|---|---|
+| linear reachable part (prediction) | 14% | 10% |
+| FRF pseudo-inverse, equal / channel weights | 45% / 43% | 42% / 51% |
+| linear model, channel and time weights | 43% | 51% |
+| network, channel and time weights | 21% | 22% |
+| network, after one correction | 20% | 17% |
+
+The network solve is force-limited to the largest trained drive
+(`u_limit`); without it the network bought a slightly better fit with
+drives three times the size the field event needed.
+
+```bash
+python run_level_ramp.py                 # ramp, bestfit, then plots (about 25 min)
+python run_level_ramp.py ramp            # one study
+python run_level_ramp.py plot            # plots and tables from saved runs
+```
+
+Figures and tables in `docs/images/level_ramp/`.
+
+
 ## A ladder of models, and the poles they agree on
 
 A model with a few lags resolves only the modes with a moderate number of

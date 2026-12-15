@@ -254,7 +254,7 @@ def solve_drive(model, target, u_init=None, band=None, fs: float = None,
                 iters: int = 300, lr: float = 0.02, u_scale: float = None,
                 weights=None, refine: int = 0, lr_refine: float = None,
                 precondition=None, pre_reg: float = 1e-3,
-                optimizer: str = 'adam',
+                optimizer: str = 'adam', time_weights=None,
                 verbose: bool = False,
                 log_every: int = 50) -> DriveSolution:
     """Find the drive u that makes the model's free run follow `target`.
@@ -292,6 +292,13 @@ def solve_drive(model, target, u_init=None, band=None, fs: float = None,
               target's. lr_refine is its step size (default lr / 2).
     u_scale : the drive's typical size (default: rms of u_init, else 1).
     weights : (n_out,) weight per channel, default 1/rms of the target.
+              With more channels than drives the target may not be
+              reachable, and the drive is then a weighted best fit: raise
+              the weight of the channels that matter most.
+    time_weights : (N,) weight per sample of the error (squared error is
+              multiplied by it), for example 1 over the main pulse of a
+              transient and less over the ringing that follows. Default:
+              every sample alike.
     """
     torch = _torch()
     y = np.asarray(target, float)
@@ -318,6 +325,8 @@ def solve_drive(model, target, u_init=None, band=None, fs: float = None,
     w_np = (1.0 / (y.std(0) + 1e-300) if weights is None
             else np.asarray(weights, float))
     w = torch.as_tensor(w_np)
+    tw = (torch.ones(N) if time_weights is None else
+          torch.as_tensor(np.asarray(time_weights, float).ravel()))
     G = None
     if precondition is not None:
         # the drive is u_init plus the FRF inverse of a correction z given
@@ -373,7 +382,8 @@ def solve_drive(model, target, u_init=None, band=None, fs: float = None,
                 x = torch.cat([hist[d - 1] for d in D] + [u[t]]
                               + [u[t - d] for d in D], dim=1)
                 pred = step(x)
-                tot = tot + (((pred - yt[t]) * w) ** 2).mean()
+                tot = tot + ((((pred - yt[t]) * w) ** 2).mean(1)
+                             * tw[t]).mean()
                 hist = [pred] + hist[:-1]
             err = tot / win
             return err, err + reg * (u / scale).pow(2).mean()
