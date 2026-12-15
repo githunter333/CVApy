@@ -998,9 +998,13 @@ class FigureTab(QWidget):
     WHEEL = 1.25                  # zoom per step of the wheel
     _windows = []                 # panels opened on their own, kept alive
 
-    def __init__(self, fig: Figure, parent=None, popped=False):
+    def __init__(self, fig: Figure, parent=None, popped=False,
+                 on_click=None):
+        """on_click: called with each single click on the figure; it
+        returns True when it has changed the figure, which is redrawn."""
         super().__init__(parent)
         self.fig = fig
+        self._on_click = on_click
         add_grids(fig)
         fit_titles(fig)
         w, h = fig.get_size_inches()
@@ -1104,6 +1108,12 @@ class FigureTab(QWidget):
     def _on_press(self, event):
         if event.dblclick and event.inaxes is not None:
             self.pop_out(event.inaxes)
+        elif self._on_click is not None and event.button == 1:
+            try:
+                if self._on_click(event):
+                    self.canvas.draw_idle()
+            except Exception:
+                traceback.print_exc()
 
     def pop_out(self, ax):
         """Open one panel alone in a window of its own, to be sized and
@@ -2781,11 +2791,15 @@ class MainWindow(QMainWindow):
                     self._figs.append(fig)
                     self.tabs.addTab(FigureTab(fig), self.LADDER_TAB)
                     if L.get('amp') is not None:
-                        from cva_coupling import plot_amplitude
+                        from cva_coupling import plot_amplitude, select_pair
                         fig = plot_amplitude(L['amp'], L['title'],
                                              dpi=p['dpi'])
                         self._figs.append(fig)
-                        self.tabs.addTab(FigureTab(fig), self.AMPLITUDE_TAB)
+                        # a click on the coupling grid shows that pair
+                        pick = (lambda e, fig=fig, res=L['amp']:
+                                select_pair(fig, res, event=e))
+                        self.tabs.addTab(FigureTab(fig, on_click=pick),
+                                         self.AMPLITUDE_TAB)
                 except Exception:
                     self.append_log('[plot] ladder page failed:\n'
                                     + traceback.format_exc())

@@ -29,7 +29,8 @@ from __future__ import annotations
 
 import numpy as np
 
-__all__ = ['amplitude_and_coupling', 'plot_amplitude', 'describe_amplitude']
+__all__ = ['amplitude_and_coupling', 'plot_amplitude', 'describe_amplitude',
+           'select_pair']
 
 RATIO = 2.5          # a fast mode is at least this many times the slow one
 STRONG = 0.5         # correlation from which a pair is called coupled
@@ -600,64 +601,142 @@ def plot_amplitude(res, title='', fig=None, dpi=None, strong=STRONG):
     a_g.set_xticklabels(names, rotation=60, fontsize=8)
     a_g.set_yticks(range(n))
     a_g.set_yticklabels(names, fontsize=8)
-    a_g.set_xlabel('slow mode, Hz')
+    a_g.set_xlabel('slow mode, Hz (click a cell to show that pair)')
     a_g.set_ylabel('fast mode, Hz')
     a_g.set_title('coupling: correlation of the fast mode\'s frequency\n'
                   'with the slow mode\'s motion (boxed: coupled)',
                   fontsize=10)
     fig.colorbar(im, ax=a_g, fraction=0.046, pad=0.03)
 
-    # --- the most strongly coupled pair
+    # --- the most strongly coupled pair (a click on the grid picks another)
     done = [p for p in pairs if np.isfinite(p['r'])]
-    if done:
-        p = max(done, key=lambda p: p['r'])
-        mf, ms = modes[p['fast']], modes[p['slow']]
-        motion = p['motion']              # slow motion at the fitted phase
-        k = np.linspace(0, len(motion) - 1, min(len(motion), 6000)).astype(int)
-        a_s.plot(motion[k], p['dev'][k], '.', ms=2, color='0.45',
-                 label='each moment')
-        x = np.array([motion.min(), motion.max()])
-        a_s.plot(x, p['gain'] * x, 'r-', lw=1.4,
-                 label=f"{p['gain']:.3g} Hz per unit")
-        a_s.set_xlabel(f"motion of the {ms['freq']:.4g} Hz mode at the "
-                       f"fitted phase ({p['phase']:.0f} deg)")
-        a_s.set_ylabel(f"{mf['freq']:.4g} Hz mode: frequency about its "
-                       f"mean, Hz")
-        a_s.set_title(f"strongest pair: {mf['freq']:.4g} Hz with "
-                      f"{ms['freq']:.4g} Hz, correlation {p['r']:.2f}"
-                      + ('' if _coupled(p, mf, strong)
-                         else ' (weak or small)'),
-                      fontsize=10)
-        a_s.legend(fontsize=8, loc='best')
-        a_s.grid(alpha=0.3)
-        # a stretch of both along time: the first slow cycles of the part used
-        per = 1.0 / ms['freq']
-        sel = p['t'] <= p['t'][0] + 12 * per
-        a_t.plot(p['t'][sel], p['dev'][sel], color='0.3', lw=1.0,
-                 label=f"frequency of the {mf['freq']:.4g} Hz mode, from "
-                       f"its mean over a slow cycle")
-        a_t.plot(p['t'][sel], p['fit'][sel], 'r-', lw=1.2,
-                 label=f"{p['gain']:.3g} Hz per unit x motion of the "
-                       f"{ms['freq']:.4g} Hz mode")
-        a_t.set_xlabel('time, s')
-        a_t.set_ylabel('Hz')
-        a_t.set_title(f"the same pair along time (first 12 cycles of the "
-                      f"slow mode; swing {p['swing']:.3g} Hz at the start)",
-                      fontsize=10)
-        a_t.legend(fontsize=8, loc='upper right')
-        a_t.grid(alpha=0.3)
-    else:
-        for a in (a_s, a_t):
-            a.text(0.5, 0.5, 'no fast and slow pair of modes\nlong enough '
-                   'to examine', ha='center', va='center',
-                   transform=a.transAxes, color='0.4')
-            a.set_xticks([])
-            a.set_yticks([])
+    p = max(done, key=lambda p: p['r']) if done else None
+    _draw_decay_pair(a_s, a_t, modes, p, strong, chosen=False)
+    _remember(fig, a_g, a_s, a_t)
     fig.suptitle((title + ': ' if title else '')
                  + 'frequency against amplitude, and coupling between modes'
                  + '\n' + _verdict(res), fontsize=11)
     fig.tight_layout()
     return fig
+
+
+def _draw_decay_pair(a_s, a_t, modes, p, strong=STRONG, chosen=False):
+    """The detail panels of a decay page for one pair (None: no pair)."""
+    for a in (a_s, a_t):
+        a.cla()
+    if p is None or not np.isfinite(p.get('r', np.nan)):
+        for a in (a_s, a_t):
+            a.text(0.5, 0.5, 'no fast and slow pair of modes\nlong enough '
+                   'to examine' if p is None else 'this pair could not be '
+                   'examined:\ntoo short or too quiet', ha='center',
+                   va='center', transform=a.transAxes, color='0.4')
+            a.set_xticks([])
+            a.set_yticks([])
+        return
+    mf, ms = modes[p['fast']], modes[p['slow']]
+    motion = p['motion']              # slow motion at the fitted phase
+    k = np.linspace(0, len(motion) - 1, min(len(motion), 6000)).astype(int)
+    a_s.plot(motion[k], p['dev'][k], '.', ms=2, color='0.45',
+             label='each moment')
+    x = np.array([motion.min(), motion.max()])
+    a_s.plot(x, p['gain'] * x, 'r-', lw=1.4,
+             label=f"{p['gain']:.3g} Hz per unit")
+    a_s.set_xlabel(f"motion of the {ms['freq']:.4g} Hz mode at the "
+                   f"fitted phase ({p['phase']:.0f} deg)")
+    a_s.set_ylabel(f"{mf['freq']:.4g} Hz mode: frequency about its "
+                   f"mean, Hz")
+    a_s.set_title(f"{'chosen' if chosen else 'strongest'} pair: "
+                  f"{mf['freq']:.4g} Hz with "
+                  f"{ms['freq']:.4g} Hz, correlation {p['r']:.2f}"
+                  + ('' if _coupled(p, mf, strong)
+                     else ' (weak or small)'),
+                  fontsize=10)
+    a_s.legend(fontsize=8, loc='best')
+    a_s.grid(alpha=0.3)
+    # a stretch of both along time: the first slow cycles of the part used
+    per = 1.0 / ms['freq']
+    sel = p['t'] <= p['t'][0] + 12 * per
+    a_t.plot(p['t'][sel], p['dev'][sel], color='0.3', lw=1.0,
+             label=f"frequency of the {mf['freq']:.4g} Hz mode, from "
+                   f"its mean over a slow cycle")
+    a_t.plot(p['t'][sel], p['fit'][sel], 'r-', lw=1.2,
+             label=f"{p['gain']:.3g} Hz per unit x motion of the "
+                   f"{ms['freq']:.4g} Hz mode")
+    a_t.set_xlabel('time, s')
+    a_t.set_ylabel('Hz')
+    a_t.set_title(f"the same pair along time (first 12 cycles of the "
+                  f"slow mode; swing {p['swing']:.3g} Hz at the start)",
+                  fontsize=10)
+    a_t.legend(fontsize=8, loc='upper right')
+    a_t.grid(alpha=0.3)
+
+
+def _draw_random_pair(a_s, modes, p, chosen=False):
+    """The detail panel of a driven record's page for one pair (None: no
+    pair)."""
+    a_s.cla()
+    if p is None or not np.isfinite(p.get('t', np.nan)):
+        a_s.text(0.5, 0.5, 'no fast and slow pair of modes\nto examine'
+                 if p is None else 'this pair could not be read:\ntoo few '
+                 'bins gave a pole', ha='center', va='center',
+                 transform=a_s.transAxes, color='0.4')
+        a_s.set_xticks([])
+        a_s.set_yticks([])
+        return
+    mf, ms = modes[p['fast']], modes[p['slow']]
+    a_s.errorbar(p['x'], p['f'] - p['mean'], p['f_se'], fmt='o', ms=4,
+                 capsize=2, color='0.3', label='each bin of samples')
+    xx = np.linspace(p['x'].min(), p['x'].max(), 100)
+    a_s.plot(xx, p['gain'] * xx + p['curve'] * xx ** 2, 'r-', lw=1.4,
+             label='line and parabola fitted')
+    a_s.set_xlabel(f"signal of the {ms['freq']:.4g} Hz mode at the "
+                   f"same moment")
+    a_s.set_ylabel(f"{mf['freq']:.4g} Hz mode: frequency about its "
+                   f"mean, Hz")
+    a_s.set_title(f"{'chosen' if chosen else 'surest'} pair: "
+                  f"{mf['freq']:.4g} Hz with "
+                  f"{ms['freq']:.4g} Hz, {p['t']:.1f} standard errors"
+                  + ('' if _coupled(p, mf) else ' (not coupled)'),
+                  fontsize=10)
+    a_s.legend(fontsize=8, loc='best')
+    a_s.grid(alpha=0.3)
+
+
+def _remember(fig, a_g, a_s, a_t):
+    """Mark the panels a click on the coupling grid redraws (select_pair).
+    Only the axes are kept on the figure, so a copy of it stays small."""
+    fig._coupling_panels = (a_g, a_s, a_t)
+
+
+def select_pair(fig, res, event=None, fast=None, slow=None):
+    """Show the pair at a click on the coupling grid (event), or the pair
+    of modes given by index (fast, slow), in the detail panels of a page
+    from plot_amplitude, and box its cell in blue. Returns True if the
+    page changed; the caller then redraws the canvas."""
+    panels = getattr(fig, '_coupling_panels', None)
+    if panels is None:
+        return False
+    a_g, a_s, a_t = panels
+    if event is not None:
+        if event.inaxes is not a_g or event.xdata is None:
+            return False
+        slow, fast = int(round(event.xdata)), int(round(event.ydata))
+    p = next((q for q in res['pairs']
+              if q['fast'] == fast and q['slow'] == slow), None)
+    if p is None:                         # not a pair the grid holds
+        return False
+    for patch in list(a_g.patches):
+        if patch.get_gid() == 'chosen pair':
+            patch.remove()
+    import matplotlib.pyplot as plt
+    a_g.add_patch(plt.Rectangle((slow - 0.5, fast - 0.5), 1, 1, fill=False,
+                                ec='tab:blue', lw=2.5, ls='--',
+                                gid='chosen pair'))
+    if res.get('kind') == 'random':
+        _draw_random_pair(a_s, res['modes'], p, chosen=True)
+    else:
+        _draw_decay_pair(a_s, a_t, res['modes'], p, chosen=True)
+    return True
 
 
 def _plot_random(res, title='', fig=None, dpi=None):
@@ -719,7 +798,7 @@ def _plot_random(res, title='', fig=None, dpi=None):
     a_g.set_xticklabels(names, rotation=60, fontsize=8)
     a_g.set_yticks(range(n))
     a_g.set_yticklabels(names, fontsize=8)
-    a_g.set_xlabel('slow mode, Hz')
+    a_g.set_xlabel('slow mode, Hz (click a cell to show that pair)')
     a_g.set_ylabel('fast mode, Hz')
     a_g.set_title('coupling: swing of the fast mode\'s frequency over the\n'
                   'slow mode\'s motion, % (colour: standard errors; boxed: '
@@ -727,30 +806,9 @@ def _plot_random(res, title='', fig=None, dpi=None):
     fig.colorbar(im, ax=a_g, fraction=0.046, pad=0.03)
 
     done = [p for p in pairs if np.isfinite(p['t'])]
-    if done:
-        p = max(done, key=lambda p: p['t'])
-        mf, ms = modes[p['fast']], modes[p['slow']]
-        a_s.errorbar(p['x'], p['f'] - p['mean'], p['f_se'], fmt='o', ms=4,
-                     capsize=2, color='0.3', label='each bin of samples')
-        xx = np.linspace(p['x'].min(), p['x'].max(), 100)
-        a_s.plot(xx, p['gain'] * xx + p['curve'] * xx ** 2, 'r-', lw=1.4,
-                 label='line and parabola fitted')
-        a_s.set_xlabel(f"signal of the {ms['freq']:.4g} Hz mode at the "
-                       f"same moment")
-        a_s.set_ylabel(f"{mf['freq']:.4g} Hz mode: frequency about its "
-                       f"mean, Hz")
-        a_s.set_title(f"surest pair: {mf['freq']:.4g} Hz with "
-                      f"{ms['freq']:.4g} Hz, {p['t']:.1f} standard errors"
-                      + ('' if _coupled(p, mf) else ' (not coupled)'),
-                      fontsize=10)
-        a_s.legend(fontsize=8, loc='best')
-        a_s.grid(alpha=0.3)
-    else:
-        a_s.text(0.5, 0.5, 'no fast and slow pair of modes\nto examine',
-                 ha='center', va='center', transform=a_s.transAxes,
-                 color='0.4')
-        a_s.set_xticks([])
-        a_s.set_yticks([])
+    p = max(done, key=lambda p: p['t']) if done else None
+    _draw_random_pair(a_s, modes, p, chosen=False)
+    _remember(fig, a_g, a_s, None)
 
     # --- how the level wanders: each mode's amplitude along the record
     t = res['time']
