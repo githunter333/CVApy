@@ -1222,6 +1222,85 @@ python run_level_ramp.py plot            # plots and tables from saved runs
 Figures and tables in `docs/images/level_ramp/`.
 
 
+## Neural network random control in Rattlesnake
+
+`rattlesnake_nn_random.py` is a random control law for Rattlesnake
+(Sandia's open-source vibration controller) that solves the drive through
+the FRF + network hybrid above. In Rattlesnake set the Control Python
+Script to this file, the function to `NetworkRandomControl`, and the
+function type to Class. The law itself is `cva_rattlesnake.HybridRandomControl`.
+
+Rattlesnake hands a random control law spectra only (the specification,
+the FRF, and the last response and drive CPSDs), all normalised to 0 dB.
+A network needs time data and the true level, so the law also reads
+Rattlesnake's time-data stream (the netCDF4 file it writes with streaming
+on). From the stream it takes the identification record (to train the
+hybrid if no trained model is given), a record at each test level (to
+update the network as the level rises, the FRF part kept), and the true
+level (streamed drive power over the normalised drive CPSD's power).
+
+Each step, once a full fresh average is in:
+
+1. the hybrid predicts the response ASDs for the drive just applied; the
+   correction is its mismatch with the measured ASDs (model error, not
+   tracking error, so the unreachable part is not chased);
+2. the drive CPSD is solved through the network for the target times the
+   relaxed mismatch, cross terms free (`network_asd_drive`), capped at the
+   drive rms the network was trained on;
+3. at every new level the network's free-run error on the new data is
+   logged before it learns it (the warning); if it cannot fit the level
+   after learning either, the law falls back to the FRF law (linear ASD
+   fit with the same mismatch correction; `mode = frf` runs it throughout).
+
+The slow work runs on a worker thread, so Rattlesnake keeps running on the
+last drive while the next is solved.
+
+Extra parameters (one per line), for example:
+
+```
+stream = /Users/me/tests/run1_stream.nc
+control_rows = 0,1,2,3
+drive_rows = 4,5
+decimate = 4
+log = /Users/me/tests/run1_nn_law.log
+```
+
+`run_rattlesnake_nn.py` tests the law offline in a loop that calls it the
+way Rattlesnake's random environment does (the file loaded by importlib,
+Rattlesnake's arguments and order, level-normalised CPSDs, one call per
+new frame, a stream file in Rattlesnake's layout), on the simulated
+article of the ramp study, over a -12 to 0 dB ramp with 4 drive updates
+per level. Target flat ASD 2-16 Hz, 32 averages of 512-sample frames
+(the ASD estimate alone scatters about 0.8 dB rms). Mean rms dB error,
+first drive at the level -> after 4 updates (worst line on the first):
+
+| set-up | level | Rattlesnake pinv | FRF law | network law |
+|---|---|---|---|---|
+| 2 controls, strong joint | -3 dB | 1.31 -> 1.23 (+6.4) | 1.05 -> 1.01 (+4.2) | 0.98 -> 0.97 (+2.5) |
+| | 0 dB | 1.65 -> 1.70 (+6.4) | 1.22 -> 0.95 (+6.0) | 0.94 -> 0.88 (+3.1) |
+| 4 controls | 0 dB | 4.33 -> 4.17 | 2.18 -> 2.13 | 2.14 -> 2.17 |
+
+The joint of the ramp study hardly acts under a flat acceleration spec
+(the drive avoids the modes: 1% of its linear force at 0 dB), so the
+"strong" set-up makes its cubic term 34x stiffer (35% at 0 dB) and
+identifies at -24 dB. There the network law's first drive at each new
+level is the better one (worst line +2.5 to +3.1 dB against +4.2 to +6.0
+for the FRF law), and after corrections both sit near the estimation
+floor. The network law also reached the same ASDs with about 40% less
+drive rms (0.52 against 0.86 at 0 dB). With 4 controls and 2 drives all
+laws hit the reachability floor of about 2.1 dB. Not yet tried inside
+Rattlesnake itself: reading the stream while Rattlesnake writes it is the
+main thing to check there, with Rattlesnake's simulated hardware first.
+
+```bash
+python run_rattlesnake_nn.py                 # 4 and 2 controls (about 45 min)
+python run_rattlesnake_nn.py strong          # the strong joint (about 20 min)
+python run_rattlesnake_nn.py plot            # plots and tables from saved runs
+```
+
+Figures and tables in `docs/images/rattlesnake_nn/`.
+
+
 ## A ladder of models, and the poles they agree on
 
 A model with a few lags resolves only the modes with a moderate number of
